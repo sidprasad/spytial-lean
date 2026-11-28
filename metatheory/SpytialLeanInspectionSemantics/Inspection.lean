@@ -1,32 +1,20 @@
 module
 
 public import SpytialLeanInspectionSemantics.Decoder
-public import SpytialLeanInspectionSemantics.Trace
+public import SpytialLeanInspectionSemantics.Trace -- re-exports InspectionResult and its old names
 
 public section
 
 /-!
 # Inspection by computation and proof
 
-The selected term and every value exposed from it are typed semantic atoms. A constructor-headed
-representation of the term is exposed in one of two genuinely different ways:
+`Exposes.evaluation` obtains a residual `v` by evaluating the selected term `e`.
+`Exposes.proof` takes a retained equality `e = r` and evaluates `r` to `v`. Inspection walks
+`v` from the atom for `e` in both cases.
 
-```text
-e -->op v
-------------------------------- EXPOSE-EVAL
-Gamma ; K |-expose e => v @ eval
-
-(e = v, pi) in K
------------------------------------ EXPOSE-PROOF
-Gamma ; K |-expose e => v @ proof pi
-```
-
-`Exposes` is the judgment. The first rule uses the operational semantics `Eval`; the second reads
-an equality from checked context preparation knowledge and evaluates the proof-supplied representation before
-walking it. Both therefore run the same defined structural walk over an evaluated residual,
-rooted at the atom for `e`, and record the exposure in the trace.
-
-The proof `pi` is not modelled: knowledge soundness stands in for it.
+An `InspectionPlan` records the finite contributions selected at this site. `plan.inspect` combines
+them, including contributions from a partial plan. `InspectionPlan.Complete` adds coverage of
+every applicable exposure and every decodable retained proposition.
 -/
 
 namespace SpytialLean.Semantics
@@ -40,7 +28,7 @@ universe u v w x
     (left right : Atom context model sort) : Prop :=
   ∀ world (compatible : context world), left world compatible = right world compatible
 
-/-- Contextual equality represented as an context preparation fact. -/
+/-- The fact that two atoms agree in a given world whenever it satisfies the context. -/
 @[expose] public def equalityFact {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} {sort : Ty}
@@ -64,49 +52,38 @@ public inductive Exposes {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
       (normalizes : Eval program representation value) :
       Exposes sem program knowledge expression value .proof
 
-/--
-The inspection judgment. It contains only the rules needed by the central claim:
-
-* retain an opaque term as an atom;
-* walk structure exposed by evaluation or proof, keeping the exposure in the trace;
-* retain evaluated points of owned operation graphs;
-* decode a supported checked proposition to a tuple; and
-* combine independently justified observations.
-
-The judgment records how each reported observation is justified. It does not say that an
-observation is about `expression`: `proved` accepts any supported checked proposition in
-`knowledge`, and `combine` accepts any two justified traces. Relevance to the selected expression
-is the finite producer's responsibility.
--/
+/-- A derivation of `Inspection … expression result` explains how each part of the result was
+obtained. The rules retain the root, walk an exposed value, record an operation's inputs and
+output, decode a known proposition, or merge two results. The caller selects which context facts
+are relevant to the expression. -/
 public inductive Inspection {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) (program : Program L) {KnowledgeRoot : Type x}
     (knowledge : ContextEvidence World KnowledgeRoot) {sort : Ty}
-    (expression : Term L sort) : Trace context sem.model → Prop where
+    (expression : Term L sort) : InspectionResult context sem.model → Prop where
   | opaqueTerm :
-      Inspection sem program knowledge expression (Trace.ofAtom (sem.denote expression))
+      Inspection sem program knowledge expression (InspectionResult.ofAtom (sem.denote expression))
   /-- Walk the exposed representation from the expression's own atom. -/
   | exposed {value exposure} (exposes : Exposes sem program knowledge expression value exposure) :
       Inspection sem program knowledge expression
-        (sem.structuralTrace exposure (sem.denote expression) value)
-  /-- Retain a computed point of an owned named operation's graph. -/
+        (sem.structuralResult exposure (sem.denote expression) value)
+  /-- Report a named operation's arguments and the result of evaluating it. -/
   | computed {operation : L.Op} {arguments : Arguments (Term L) (L.params operation)}
       {result : Term L (L.opResult operation)}
       (evaluates : Eval program (.op operation arguments) result) :
       Inspection sem program knowledge expression
-        (Trace.ofTuple .computation (sem.graphTuple operation arguments result))
+        (InspectionResult.ofTuple .computation (sem.graphTuple operation arguments result))
   /-- Report the tuple obtained by the defined decoder from a checked proposition. -/
   | proved {proposition : Proposition L base}
       {tuple : Tuple (base.withFields L) (Atom context sem.model)}
       (known : proposition.fact sem ∈ knowledge.facts) (decoded : sem.Decodes proposition tuple) :
-      Inspection sem program knowledge expression (Trace.ofTuple .knowledge tuple)
+      Inspection sem program knowledge expression (InspectionResult.ofTuple .knowledge tuple)
   | combine {left right}
       (leftInspection : Inspection sem program knowledge expression left)
       (rightInspection : Inspection sem program knowledge expression right) :
       Inspection sem program knowledge expression (left.union right)
 
-/-- One finite exposure contribution selected by an inspection producer. The evidence ensures the
-entry can only describe an applicable evaluation or retained-proof exposure. -/
+/-- A value selected for the structural walk, with the evaluation or proof that exposed it. -/
 public structure ExposureContribution {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) (program : Program L) {KnowledgeRoot : Type x}
@@ -124,11 +101,11 @@ variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signatu
   {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
   {expression : Term L sort}
 
-/-- Materialize one exposure contribution as a structural trace. -/
-@[expose] public def trace
+/-- Materialize one exposure contribution as a structural result. -/
+@[expose] public def toResult
     (contribution : ExposureContribution sem program knowledge expression) :
-    Trace context sem.model :=
-  sem.structuralTrace contribution.source (sem.denote expression) contribution.value
+    InspectionResult context sem.model :=
+  sem.structuralResult contribution.source (sem.denote expression) contribution.value
 
 end ExposureContribution
 
@@ -149,16 +126,15 @@ variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signatu
   {program : Program L}
 
 /-- Materialize one evaluated operation as a graph tuple. -/
-@[expose] public def trace (contribution : ComputationContribution sem program) :
-    Trace context sem.model :=
-  Trace.ofTuple .computation
+@[expose] public def toResult (contribution : ComputationContribution sem program) :
+    InspectionResult context sem.model :=
+  InspectionResult.ofTuple .computation
     (sem.graphTuple contribution.operation contribution.arguments contribution.result)
 
 end ComputationContribution
 
-/-- One existential witness retained by the context preparation snapshot boundary. `term` is the shared term
-used by every decomposed fact below the existential; `realizes` is the witness-aware certificate
-that the production extractor obtains from the checked proof. -/
+/-- A witness retained from an existential proof. Its `term` is the same term used in both
+facts about the witness. `realizes` says it satisfies both predicates in every compatible world. -/
 public structure WitnessContribution {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) {KnowledgeRoot : Type x}
@@ -180,9 +156,9 @@ variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signatu
   {KnowledgeRoot : Type x} {knowledge : ContextEvidence World KnowledgeRoot}
 
 /-- Materialize the shared existential term as one typed atom. -/
-@[expose] public def trace (contribution : WitnessContribution sem knowledge) :
-    Trace context sem.model :=
-  Trace.ofAtom (sem.denote contribution.term)
+@[expose] public def toResult (contribution : WitnessContribution sem knowledge) :
+    InspectionResult context sem.model :=
+  InspectionResult.ofAtom (sem.denote contribution.term)
 
 end WitnessContribution
 
@@ -203,15 +179,14 @@ variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signatu
   {KnowledgeRoot : Type x} {knowledge : ContextEvidence World KnowledgeRoot}
 
 /-- Materialize one checked tuple with its knowledge origin. -/
-@[expose] public def trace (contribution : KnowledgeContribution sem knowledge) :
-    Trace context sem.model :=
-  Trace.ofTuple .knowledge contribution.tuple
+@[expose] public def toResult (contribution : KnowledgeContribution sem knowledge) :
+    InspectionResult context sem.model :=
+  InspectionResult.ofTuple .knowledge contribution.tuple
 
 end KnowledgeContribution
 
-/-- The finite inventory consumed by canonical inspection. It separates discovery from assembly:
-every listed contribution carries its evidence, while `Complete` below states that discovery did
-not omit any applicable exposure or retained tuple. -/
+/-- The finite observations selected for this inspection, grouped by kind. Each entry
+carries evidence for adding it to the result. A bounded search can supply a partial plan. -/
 public structure InspectionPlan {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) (program : Program L) {KnowledgeRoot : Type x}
@@ -230,8 +205,7 @@ variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signatu
   {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
   {expression : Term L sort}
 
-/-- A plan is closed when it inventories every applicable exposure and every retained tuple. This
-is the explicit completeness boundary for a finite extractor. -/
+/-- The plan includes every applicable exposure and every tuple decodable from a retained fact. -/
 public structure Complete (plan : InspectionPlan sem program knowledge expression) : Prop where
   exposures : ∀ {value source}, Exposes sem program knowledge expression value source →
     ∃ contribution, contribution ∈ plan.exposures ∧
@@ -242,33 +216,43 @@ public structure Complete (plan : InspectionPlan sem program knowledge expressio
       ∃ contribution, contribution ∈ plan.tuples ∧
         contribution.proposition = proposition ∧ contribution.tuple = tuple
 
+/-- The selected root and each recorded contribution, before their tuples and origins are merged. -/
+@[reducible, expose] public def resultsToMerge
+    (plan : InspectionPlan sem program knowledge expression) :
+    List (InspectionResult context sem.model) :=
+  InspectionResult.ofAtom (sem.denote expression) ::
+    (plan.witnesses.map WitnessContribution.toResult ++
+     plan.computations.map ComputationContribution.toResult ++
+     plan.exposures.map ExposureContribution.toResult ++
+     plan.tuples.map KnowledgeContribution.toResult)
+
+/-- Assemble the selected root and every listed contribution. Set union merges equal tuples and
+retains all their origins. -/
+@[reducible, expose] public def inspect (plan : InspectionPlan sem program knowledge expression) :
+    InspectionResult context sem.model :=
+  InspectionResult.unions plan.resultsToMerge
+
 end InspectionPlan
 
-/-- Evidence for `Γ ; e ⊢extract K`: a sound context preparation knowledge snapshot and a finite inventory
-of owned contributions, complete for applicable exposures and decodable retained propositions. -/
+/-- A complete inspection plan together with a proof that its retained facts follow from the
+local hypotheses. -/
 public structure Extraction {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) (program : Program L) {KnowledgeRoot : Type x}
     (knowledge : ContextEvidence World KnowledgeRoot) {sort : Ty}
     (expression : Term L sort) where
-  knowledgeSound : knowledge.Sound context
+  knowledgeSound : knowledge.FactsHoldInContext context
   plan : InspectionPlan sem program knowledge expression
   complete : plan.Complete
 
-/-- Canonical closed-world assembly for one finite inspection inventory. The root, every exposure,
-and every retained tuple are combined exactly once at the set level; duplicate discoveries merge
-while their origins are preserved. -/
+/-- Inspect a plan with its model, program, evidence, and selected expression given explicitly. -/
 @[expose] public def inspect {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) (program : Program L) {KnowledgeRoot : Type x}
     (knowledge : ContextEvidence World KnowledgeRoot) {sort : Ty}
     (expression : Term L sort) (plan : InspectionPlan sem program knowledge expression) :
-    Trace context sem.model :=
-  (Trace.ofAtom (sem.denote expression)).union
-    ((Trace.unions (plan.witnesses.map WitnessContribution.trace)).union
-      ((Trace.unions (plan.computations.map ComputationContribution.trace)).union
-        ((Trace.unions (plan.exposures.map ExposureContribution.trace)).union
-          (Trace.unions (plan.tuples.map KnowledgeContribution.trace)))))
+    InspectionResult context sem.model :=
+  plan.inspect
 
 /-- Compose an extracted snapshot with the concrete relational inspection rules. -/
 @[expose] public def Extraction.inspect
@@ -277,7 +261,14 @@ while their origins are preserved. -/
     {program : Program L} {KnowledgeRoot : Type x}
     {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} (extraction : Extraction sem program knowledge expression) :
-    Trace context sem.model :=
-  SpytialLean.Semantics.inspect sem program knowledge expression extraction.plan
+    InspectionResult context sem.model :=
+  extraction.plan.inspect
+
+/-! ## Former names for contribution results -/
+
+abbrev ExposureContribution.trace := @ExposureContribution.toResult
+abbrev ComputationContribution.trace := @ComputationContribution.toResult
+abbrev WitnessContribution.trace := @WitnessContribution.toResult
+abbrev KnowledgeContribution.trace := @KnowledgeContribution.toResult
 
 end SpytialLean.Semantics

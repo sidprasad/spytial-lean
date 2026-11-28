@@ -355,7 +355,7 @@ end Instance
   fun world => ∀ compatible : context world, tuple.Holds world compatible
 
 /-- Every tuple reported by an instance is true in every world allowed by the context. -/
-@[expose] public def Instance.Sound {World : Type u} {Ty : Type v}
+@[expose] public def Instance.TuplesHoldInContext {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} (data : Instance context model) : Prop :=
   ∀ tuple, tuple ∈ data.tuples → ∀ world (compatible : context world),
@@ -365,7 +365,8 @@ end Instance
 public theorem Instance.sound_union {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} {left right : Instance context model}
-    (leftSound : left.Sound) (rightSound : right.Sound) : (left.union right).Sound := by
+    (leftSound : left.TuplesHoldInContext) (rightSound : right.TuplesHoldInContext) :
+    (left.union right).TuplesHoldInContext := by
   intro tuple present world compatible
   rcases present with fromLeft | fromRight
   · exact leftSound tuple fromLeft world compatible
@@ -375,7 +376,7 @@ public theorem Instance.sound_union {World : Type u} {Ty : Type v}
 public theorem Instance.sound_empty {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} :
-    (Instance.empty (context := context) (model := model)).Sound := by
+    (Instance.empty (context := context) (model := model)).TuplesHoldInContext := by
   intro tuple present
   exact False.elim present
 
@@ -383,7 +384,7 @@ public theorem Instance.sound_empty {World : Type u} {Ty : Type v}
 public theorem Instance.sound_ofAtom {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} {sort : Ty} (atom : Atom context model sort) :
-    (Instance.ofAtom atom).Sound := by
+    (Instance.ofAtom atom).TuplesHoldInContext := by
   intro tuple present
   exact False.elim present
 
@@ -392,10 +393,13 @@ public theorem Instance.sound_ofTuple {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} (tuple : Tuple signature (Atom context model))
     (holds : ∀ world (compatible : context world), tuple.Holds world compatible) :
-    (Instance.ofTuple tuple).Sound := by
+    (Instance.ofTuple tuple).TuplesHoldInContext := by
   intro candidate present world compatible
   simp only [Instance.ofTuple, FiniteSet.mem_singleton] at present
   subst candidate
   exact holds world compatible
+
+@[deprecated Instance.TuplesHoldInContext (since := "2026-11-28")]
+public abbrev Instance.Sound := @Instance.TuplesHoldInContext
 
 end SpytialLean.Semantics

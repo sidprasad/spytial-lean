@@ -140,11 +140,11 @@ reification retain their existing proof obligations where applicable.
 - `SpytialLean/LeanSelector.lean` and `PredicateObservation.lean`: evidence lookup,
   simplification, and predicate observations over represented terms.
 
-The semantic model is in `SpytialLeanInspectionSemantics/Context.lean` and the
-existing inspection formalization. Soundness assumes the retained propositions
-hold and proves properties of their interpretation. It does not formalize or
-claim completeness of the Aesop adapter. Regression tests check the runtime
-integration, including proof export, witness sharing, exclusion, and boundedness.
+A search budget can leave true facts undiscovered. In the inspection model, every
+reported tuple still holds under every assignment satisfying the local hypotheses,
+provided those hypotheses justify the retained facts and the evaluation rules
+preserve meaning. Regression tests exercise the production adapter's proof export,
+witness sharing, exclusion, and search bounds. [Inspection guarantees and scope](../metatheory/SpytialLeanInspectionSemantics.lean)
 
 ## Why the adapter remains
 

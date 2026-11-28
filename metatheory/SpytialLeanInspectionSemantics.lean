@@ -1,32 +1,27 @@
 module
 
-public import SpytialLeanInspectionSemantics.Relational
-public import SpytialLeanInspectionSemantics.Structural
-public import SpytialLeanInspectionSemantics.Decoder
-public import SpytialLeanInspectionSemantics.Trace
-public import SpytialLeanInspectionSemantics.Inspection
 public import SpytialLeanInspectionSemantics.Correctness
 
 /-!
 # Relational inspection by computation and proof
 
-This library explains the idea behind Spytial's relational inspection with a small Lean formalism.
-It is not a correctness proof of the production relationalizer. The connection between semantic
-atoms and Lean expressions is left abstract, and Lean's reduction is replaced by a small
-operational semantics whose rules the model is assumed to validate.
+Suppose `xs` is a variable and the context contains `h : xs = 7 :: tail`. Evaluating `xs`
+leaves it opaque. Using `h` exposes a cons cell, so inspection can report `head(xs, 7)`.
+An `InspectionResult` records the two atoms, the tuple relating them, and how it was obtained.
 
-* `Relational` defines typed positive relational instances as extensional finite sets and gives
-  them a possible-world meaning.
-* `Structural` defines the core fragment's terms, their evaluation, the fixed meaning of generated
-  field and operation-graph relations, and the recursive structural relationalizer.
-* `Decoder` defines the checked proposition boundary and proves direct-predicate and function-graph
-  decoding sound once, while rejecting negative facts and unresolved disjunctions.
-* `Trace` associates every unique tuple with all of its origins, so a structural walk remembers
-  whether evaluation, proof, computation, or decoded knowledge supplied it without duplicating
-  presentation rows.
-* `Inspection` defines exposure by evaluation or normalized proof refinement, checked decoding,
-  the fragment judgment, and canonical assembly from a complete finite inspection plan.
-* `Correctness` composes a sound context preparation extraction with the owned rules, proving typed soundness,
-  ordinary-value containment, shared-witness coherence, origin erasure, and computation/proof
-  agreement between independently normalized exposures.
+**Soundness under partial inspection.** Every reported tuple holds under every assignment
+satisfying the local hypotheses (`reported_tuple_holds_in_context`). This assumes that the
+retained facts follow from those hypotheses and that the program's evaluation rules preserve
+meaning. In the example, the head is 7 for every possible tail. An omitted tuple can still hold.
+
+**Coverage.** Once the plan records the cons cell, its head and tail fields both appear in the
+result (`inspect_contains_recorded_structure`). A complete plan additionally covers every
+applicable exposure and every tuple decodable from a retained fact. It therefore includes the
+structure found by any evaluation of the selected term (`complete_plan_contains_evaluated_structure`).
+
+**Agreement.** If proof and evaluation expose different terms for the same expression, those terms
+denote the same value (`Exposes.agree`). Walking the same term from the same root gives the same
+atoms and tuples for either origin (`same_residual_same_structure`).
+
+The model leaves the translation of production Lean expressions and the choice of evidence abstract.
 -/

@@ -178,12 +178,12 @@ public theorem decode_sound (sem : Semantics World L base context)
   | negative proposition => simp [Decodes, decode] at decoded
   | disjunction left right => simp [Decodes, decode] at decoded
 
-/-- A kernel-checked context preparation fact and successful decoding suffice to prove the emitted tuple. -/
+/-- Decoding a retained fact that follows from the context gives a tuple that holds. -/
 public theorem checked_decode_holds (sem : Semantics World L base context)
     {KnowledgeRoot : Type x} {knowledge : ContextEvidence World KnowledgeRoot}
     {proposition : Proposition L base}
     {tuple : Tuple (base.withFields L) (Atom context sem.model)}
-    (knowledgeSound : knowledge.Sound context)
+    (knowledgeSound : knowledge.FactsHoldInContext context)
     (known : proposition.fact sem ∈ knowledge.facts) (decoded : sem.Decodes proposition tuple)
     (world : World) (compatible : context world) : tuple.Holds world compatible :=
   (sem.decode_sound decoded).mp (knowledgeSound known world compatible compatible)
