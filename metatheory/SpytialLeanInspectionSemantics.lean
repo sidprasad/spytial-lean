@@ -1,27 +1,42 @@
 module
 
+public import SpytialLeanInspectionSemantics.Relational
+public import SpytialLeanInspectionSemantics.Structural
+public import SpytialLeanInspectionSemantics.Decoder
+public import SpytialLeanInspectionSemantics.Trace
+public import SpytialLeanInspectionSemantics.Inspection
 public import SpytialLeanInspectionSemantics.Correctness
 
 /-!
-# Relational inspection by computation and proof
+# Soundness of inspection and reification of values
 
-Suppose `xs` is a variable and the context contains `h : xs = 7 :: tail`. Evaluating `xs`
-leaves it opaque. Using `h` exposes a cons cell, so inspection can report `head(xs, 7)`.
-An `InspectionResult` records the two atoms, the tuple relating them, and how it was obtained.
+## Soundness under partial inspection
 
-**Soundness under partial inspection.** Every reported tuple holds under every assignment
-satisfying the local hypotheses (`reported_tuple_holds_in_context`). This assumes that the
-retained facts follow from those hypotheses and that the program's evaluation rules preserve
-meaning. In the example, the head is 7 for every possible tail. An omitted tuple can still hold.
+Every tuple an inspection reports holds under every assignment satisfying the local hypotheses.
+`reported_tuple_holds_in_context` proves this for any plan, assuming the retained facts follow
+from the context and the evaluation rules preserve meaning. The model leaves the translation of
+Lean expressions and the choice of evidence abstract.
 
-**Coverage.** Once the plan records the cons cell, its head and tail fields both appear in the
-result (`inspect_contains_recorded_structure`). A complete plan additionally covers every
-applicable exposure and every tuple decodable from a retained fact. It therefore includes the
-structure found by any evaluation of the selected term (`complete_plan_contains_evaluated_structure`).
+For example, inspecting `h : xs = 7 :: tail` can expose the tuple `head(xs, 7)`. A plan that
+skips `h` can omit that true tuple. Once the plan records the cons cell, both its head and tail
+fields are included (`inspect_contains_recorded_structure`).
 
-**Agreement.** If proof and evaluation expose different terms for the same expression, those terms
-denote the same value (`Exposes.agree`). Walking the same term from the same root gives the same
-atoms and tuples for either origin (`same_residual_same_structure`).
+## Reification of relationalized values
 
-The model leaves the translation of production Lean expressions and the choice of evidence abstract.
+For any value `v` of a type with certified structural exposure, decoding the rooted graph
+produced by the typed relationalizer recovers the original value.
+[Round-trip proof](../SpytialLean/StructuralExposure.lean)
+
+```lean
+import SpytialLean.ReifyInstances
+open SpytialLean
+
+example (xs : List Nat) : reify (Structural.relationalize xs) = Except.ok xs :=
+  Structural.reify_relationalize xs
+```
+
+The graph of `[7, 8]` reifies to `[7, 8]`. The single fact `head(xs, 7)` leaves the rest of
+the list undetermined. For closed values where `relationalize%` uses a certified lossless
+identity, `Structural.reify_relationalize_of_lossless` proves the round trip through that walk.
+[Lossless identity proof](../SpytialLean/LosslessIdentity.lean)
 -/

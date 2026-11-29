@@ -23,12 +23,8 @@ structure ContextEvidence (World : Type u) (Root : Type v) where
   facts : List (Fact World)
   truncated : Bool := false
 
-/-- Every retained fact follows from the hypotheses at the inspection site. -/
-@[expose] def ContextEvidence.FactsHoldInContext (context : Context World)
+@[expose] def ContextEvidence.Sound (context : Context World)
     (evidence : ContextEvidence World Root) : Prop :=
   ∀ {fact}, fact ∈ evidence.facts → Entails context fact
-
-@[deprecated ContextEvidence.FactsHoldInContext (since := "2026-11-28")]
-abbrev ContextEvidence.Sound := @ContextEvidence.FactsHoldInContext
 
 end SpytialLean.Semantics

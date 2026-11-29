@@ -237,10 +237,11 @@ public theorem map_denote_graphPoint (sem : Semantics World L base context)
   rw [Arguments.map_append, map_denote]
   rfl
 
-/-- Whenever a program rule fires, the operation and the rule's right-hand side denote the same
-value in every world satisfying the context. -/
-@[expose] public def RulesPreserveMeaning (sem : Semantics World L base context)
-    (program : Program L) : Prop :=
+/-- The semantics validates the program: whenever a rule fires, the operation applied to the
+argument denotations is the denotation of the right-hand side. This is the assumption that
+evaluation computes the intended meaning; in Lean it is played by the kernel. -/
+@[expose] public def Implements (sem : Semantics World L base context) (program : Program L) :
+    Prop :=
   ∀ (f : L.Op) (args : Arguments (Term L) (L.params f)) (body : Term L (L.opResult f)),
     program.rule f args = some body →
       ∀ world (compatible : context world),
@@ -253,7 +254,7 @@ mutual
 public theorem Eval.sound {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     {sem : Semantics World L base context} {program : Program L}
-    (implements : sem.RulesPreserveMeaning program) :
+    (implements : sem.Implements program) :
     ∀ {sort : Ty} {expression value : Term L sort}, Eval program expression value →
       ∀ world (compatible : context world),
         sem.denote expression world compatible = sem.denote value world compatible
@@ -272,7 +273,7 @@ public theorem Eval.sound {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty
 public theorem EvalArgs.sound {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     {sem : Semantics World L base context} {program : Program L}
-    (implements : sem.RulesPreserveMeaning program) :
+    (implements : sem.Implements program) :
     ∀ {sorts : List Ty} {args vals : Arguments (Term L) sorts}, EvalArgs program args vals →
       ∀ world (compatible : context world),
         sem.denoteArgs args world compatible = sem.denoteArgs vals world compatible
@@ -364,7 +365,7 @@ public theorem walkFrom_sound (sem : Semantics World L base context) :
     ∀ {sort : Ty} (term : Term L sort) (root : Atom context sem.model sort),
       (∀ world (compatible : context world),
         root world compatible = sem.denote term world compatible) →
-      (sem.walkFrom term root).TuplesHoldInContext
+      (sem.walkFrom term root).Sound
   | _, .var _, root, _ => by
       simp only [walkFrom]
       exact Instance.sound_ofAtom root
@@ -384,7 +385,7 @@ public theorem walkFields_sound (sem : Semantics World L base context) (C : L.Co
       (∀ world (compatible : context world), ∃ full : Arguments sem.Carrier (L.binders C),
         owner world compatible = sem.constructor C full ∧
           Arguments.IsDrop position full (sem.denoteArgs args world compatible)) →
-      (sem.walkFields C position owner args).TuplesHoldInContext
+      (sem.walkFields C position owner args).Sound
   | _, _, _, .nil, _ => by
       simp only [walkFields]
       exact Instance.sound_empty
@@ -448,12 +449,9 @@ end
 
 /-- Ordinary relationalization is sound: the root is the term's own denotation. -/
 public theorem relationalize_sound (sem : Semantics World L base context) {sort : Ty}
-    (term : Term L sort) : (sem.relationalize term).TuplesHoldInContext :=
+    (term : Term L sort) : (sem.relationalize term).Sound :=
   sem.walkFrom_sound term (sem.denote term) fun _ _ => rfl
 
 end Semantics
-
-@[deprecated Semantics.RulesPreserveMeaning (since := "2026-11-28")]
-public abbrev Semantics.Implements := @Semantics.RulesPreserveMeaning
 
 end SpytialLean.Semantics
