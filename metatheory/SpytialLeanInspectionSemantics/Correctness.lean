@@ -7,18 +7,9 @@ public section
 /-!
 # Correctness of relational inspection
 
-This file proves the properties needed by the inspection semantics:
-
-* every reported tuple is true in every world compatible with the Lean context, using the
-  definitions of the structural walk, operation graph, and checked decoder rather than assumed
-  per-tuple soundness premises;
-* canonical inspection contains every contribution in a complete finite plan and conservatively
-  extends ordinary relationalization whenever evaluation succeeds;
-* one existential proof gives one atom shared by all decoded facts about its witness;
-* the evaluation-origin structural trace is ordinary relationalization of the exposed value; and
-* an independently supplied proof representation normalized to the same residual has a typed-
-  isomorphic structural trace to direct evaluation, up to the recorded exposure; and
-* `extracted_inspection_correct` composes the sound context preparation snapshot with all owned inspection rules.
+`reported_tuple_holds_in_context` states soundness for one tuple reported by any plan.
+`inspect_contains_recorded_structure` states which fields survive when a plan records a value
+exposed by evaluation or proof.
 -/
 
 namespace SpytialLean.Semantics
@@ -328,13 +319,34 @@ public theorem inspect_reuses_existential_witness
   have retained := inspect_contains_witness plan witness witnessPresent
   exact retained.atoms _ (by rfl)
 
-section Agreement
+section
 
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
   {context : Context World} {sem : Semantics World L base context}
   {program : Program L} {KnowledgeRoot : Type x}
   {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
   {expression representation value : Term L sort}
+
+/-- Every reported tuple holds in every world satisfying the hypotheses, even for a partial plan. -/
+public theorem reported_tuple_holds_in_context
+    (plan : InspectionPlan sem program knowledge expression)
+    (factsFollowFromContext : knowledge.Sound context)
+    (rulesPreserveMeaning : sem.Implements program)
+    (tuple : Tuple (base.withFields L) (Atom context sem.model))
+    (reported : tuple ∈ (inspect sem program knowledge expression plan).tuples)
+    (world : World) (compatible : context world) : tuple.Holds world compatible :=
+  inspect_sound plan factsFollowFromContext rulesPreserveMeaning tuple reported world compatible
+
+/-- Once a plan records an exposure, it includes the atoms and tuples of the exposed value. -/
+public theorem inspect_contains_recorded_structure
+    (plan : InspectionPlan sem program knowledge expression)
+    (exposure : ExposureContribution sem program knowledge expression)
+    (recorded : exposure ∈ plan.exposures) (factsFollowFromContext : knowledge.Sound context)
+    (rulesPreserveMeaning : sem.Implements program) :
+    (sem.relationalize exposure.value).ContainedIn
+      (inspect sem program knowledge expression plan).erase := by
+  rw [← exposure.evidence.erase_structuralTrace factsFollowFromContext rulesPreserveMeaning]
+  exact Trace.erase_containedIn (inspect_contains_exposure plan exposure recorded)
 
 /-- If `e -->op v`, the evaluation-origin structural trace of `e` is, after erasing the exposure
 tag, ordinary relationalization of `v`. -/
@@ -447,6 +459,6 @@ public theorem extracted_inspection_correct
   exact (canonical_inspection_sound_and_contains_evaluation extraction.plan extraction.complete
     extraction.knowledgeSound implements evaluates).2
 
-end Agreement
+end
 
 end SpytialLean.Semantics

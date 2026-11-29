@@ -255,9 +255,8 @@ public structure Extraction {World : Type w} {Ty : Type u} {L : Language.{u, v} 
   plan : InspectionPlan sem program knowledge expression
   complete : plan.Complete
 
-/-- Canonical closed-world assembly for one finite inspection inventory. The root, every exposure,
-and every retained tuple are combined exactly once at the set level; duplicate discoveries merge
-while their origins are preserved. -/
+/-- Assemble the root and the observations selected by this plan. Equal tuples keep all their
+origins. A partial plan can omit tuples that hold in the context. -/
 @[expose] public def inspect {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     (sem : Semantics World L base context) (program : Program L) {KnowledgeRoot : Type x}
