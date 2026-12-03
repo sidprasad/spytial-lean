@@ -13,7 +13,7 @@ require spytialLean from git "https://github.com/sidprasad/spytial-lean" @ "main
 ```
 
 Run `lake update spytialLean`, then `lake build SpytialLean`.
-To pin the tagged release, use `@ "v0.2.4"` on the `require` line.
+To pin the tagged release, use `@ "v0.2.5"` on the `require` line.
 
 ## Inspect a value
 
