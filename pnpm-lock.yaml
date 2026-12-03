@@ -72,8 +72,8 @@ importers:
         specifier: 'catalog:'
         version: 18.3.1(react@18.3.1)
       spytial-core:
-        specifier: ~6.8.1
-        version: 6.8.1(alasql@4.17.3(react-native@0.86.2(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@18.3.31)(react@18.3.1)(supports-color@8.1.1)))(data-navigator@2.4.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: ~6.8.3
+        version: 6.8.3(alasql@4.17.3(react-native@0.86.2(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@18.3.31)(react@18.3.1)(supports-color@8.1.1)))(data-navigator@2.4.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
     devDependencies:
       '@rollup/plugin-commonjs':
         specifier: 'catalog:'
@@ -694,7 +694,6 @@ packages:
   alasql@4.17.3:
     resolution: {integrity: sha512-EOBD6zfZJ1u6Y76672MapJOyahzjDIQGE7nspt4yKhBWZB2k0cIHHakx6iJaolKkjB4vMPIo09ysw52aQfZ9rw==}
     engines: {node: '>=15'}
-    deprecated: There is a new patch version of AlaSQL for you. Bump to v4.17.4 to avoid a security issue. It's a safe bump - we only added the patch so it's fully feature-stable.
     hasBin: true
 
   anser@1.4.10:
@@ -1597,6 +1596,9 @@ packages:
   simple-graph-query@3.3.0:
     resolution: {integrity: sha512-EmEgzl4HqYhBMu1o9FmN7Xkvz0B9wou24d7m+dw1bMyhVSwmofhyBmp+KAe8T4r+C+wFcBF55Gemf1UBy1rFaw==}
 
+  simple-graph-query@3.3.2:
+    resolution: {integrity: sha512-h7jzMNsnRmtGRUUGLLGZqfTpPbnJRs9guqt++me+bTOmsHEeA+1fo8N9BplDC1W4H3uBlTba6TZRS/N5WZpQUw==}
+
   smob@1.6.2:
     resolution: {integrity: sha512-RQsvleCbF8cVHEv+xuDGaA4pOizFqJ0GgjtMSRo6oP8pnN7WsigHgVGey6aILRBKv4W2YOMHLqbKdnB6hpB9fw==}
     engines: {node: '>=20.0.0'}
@@ -1612,8 +1614,8 @@ packages:
     resolution: {integrity: sha512-UjgapumWlbMhkBgzT7Ykc5YXUT46F0iKu8SGXq0bcwP5dz/h0Plj6enJqjz1Zbq2l5WaqYnrVbwWOWMyF3F47g==}
     engines: {node: '>=0.10.0'}
 
-  spytial-core@6.8.1:
-    resolution: {integrity: sha512-gh7VUnQnsK9ODTAi26WQcaih7hc3deYkfSRbDbIw8jV3Mm+64v/2HcSMKOTqRNLxbs3H0mCxPlrOsv0OH/V/PA==}
+  spytial-core@6.8.3:
+    resolution: {integrity: sha512-2SoI1+RPaYdcqRm2uhCtRWqPpYH9QgiP55uvQEOeb2TfL1pEKZVpsex8oXTZ1/QtPduJu9R1uOwQO+Ll1q4AwA==}
     engines: {node: '>=16'}
     hasBin: true
     peerDependencies:
@@ -3682,6 +3684,10 @@ snapshots:
     dependencies:
       antlr4ts: 0.5.0-alpha.4
 
+  simple-graph-query@3.3.2:
+    dependencies:
+      antlr4ts: 0.5.0-alpha.4
+
   smob@1.6.2: {}
 
   source-map-support@0.5.21:
@@ -3694,7 +3700,7 @@ snapshots:
 
   source-map@0.6.1: {}
 
-  spytial-core@6.8.1(alasql@4.17.3(react-native@0.86.2(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@18.3.31)(react@18.3.1)(supports-color@8.1.1)))(data-navigator@2.4.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  spytial-core@6.8.3(alasql@4.17.3(react-native@0.86.2(@babel/core@7.29.7(supports-color@8.1.1))(@types/react@18.3.31)(react@18.3.1)(supports-color@8.1.1)))(data-navigator@2.4.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
       '@codemirror/commands': 6.10.4
       '@codemirror/lang-yaml': 6.1.3
@@ -3717,7 +3723,7 @@ snapshots:
       js-yaml: 4.3.2
       kiwi.js: 1.1.3
       lodash: 4.18.1
-      simple-graph-query: 3.3.0
+      simple-graph-query: 3.3.2
       webcola: 3.4.0
       yaml: 2.9.0
     optionalDependencies:
