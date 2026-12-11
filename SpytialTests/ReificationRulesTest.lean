@@ -1,6 +1,7 @@
 module
 
 public import SpytialLean.Reify
+public import SpytialLean.Enum
 public import SpytialLean.StructuralReconstruction
 import all SpytialLean.TableReification
 import all SpytialLean.ReifyInstances
@@ -37,36 +38,32 @@ private def boolDomain := [false, true]
 private theorem allBools (b : Bool) : b ∈ boolDomain := by cases b <;> simp [boolDomain]
 
 local instance : SpytialReify (Bool → Nat) :=
-  .ofFunctionTable boolDomain allBools TableReification.unary
-local instance : SpytialReify (Bool → Prop) := .ofPredicateTable TableReification.unary
+  .ofFunctionTable "Bool → Nat" boolDomain allBools TableReification.unary
+local instance : SpytialReify (Bool → Prop) := .ofPredicateTable "Bool → Prop" TableReification.unary
 
 private def functionData := relationalize% (fun b : Bool => if b then (7 : Nat) else 9)
 private def emptyPredicate := relationalize% (fun _b : Bool => False)
 private def positivePredicate := relationalize% (fun b : Bool => b = true)
 
 example : reify functionData = .ok (fun b : Bool => if b then (7 : Nat) else 9) := by
-  apply TableReification.reifyFunction_tabulation boolDomain allBools (by decide) _
-    (fun b => #[if b then "atom_2" else "atom_1"]) (fun b => if b then "atom_4" else "atom_3")
-    #["Bool → Nat", "Bool", "Nat"]
-  · cbv
-  · intro b _
-    cases b <;> cbv
-  · intro b _
-    cases b <;> cbv
+  cbv
+  congr 1
+  funext b
+  cases b <;> rfl
 
 -- The empty extension has no atoms for the domain. Absence of its relation is a distinct case.
 example : reify emptyPredicate = .ok (fun _ : Bool => False) := by
-  apply TableReification.reifyPredicate_tabulation boolDomain allBools _ (fun _ => #[]) #[]
+  apply TableReification.reifyPredicate_of_rows boolDomain allBools _ (fun _ => #[]) #[]
   · cbv
   · simp
 
 example : reify positivePredicate = .ok (fun b : Bool => b = true) := by
-  apply TableReification.reifyPredicate_tabulation boolDomain allBools _ (fun _ => #["atom_1"])
-    #["Bool → Prop", "Bool"]
-  · cbv
-  · intro b _ h
-    cases h
-    cbv
+  cbv
+  congr 1
+  funext b
+  apply propext
+  change b ∈ [true] ↔ b = true
+  exact List.mem_singleton
 
 example :
     (reify (α := Bool → Prop) { emptyPredicate with data.relations := #[] }).isOk = false := by
@@ -94,13 +91,16 @@ example : TableReification.reifyPredicate gateData.data gateData.root "accepts" 
   change (x, y) ∈ [(true, false)] ↔ x = true ∧ y = false
   simp only [List.mem_singleton, Prod.mk.injEq]
 
--- A data table with a missing or repeated key cannot define a unique result at every input.
+-- A repeated tuple denotes the same graph point. Distinct results for one input conflict.
 private def changeFunctionRows (f : Array JsonTuple → Array JsonTuple) : RootedJsonDataInstance :=
   { functionData with data.relations := functionData.data.relations.map fun r =>
       { r with tuples := f r.tuples } }
 
 #guard !(reify (α := Bool → Nat) (changeFunctionRows (·.pop))).isOk
-#guard !(reify (α := Bool → Nat) (changeFunctionRows (fun rows => rows ++ rows))).isOk
+#guard (reify (α := Bool → Nat) (changeFunctionRows (fun rows => rows ++ rows))).toOption.map
+  (fun f => (f false, f true)) == some (9, 7)
+#guard !(reify (α := Bool → Nat) (changeFunctionRows fun rows =>
+  rows.push { rows[0]! with atoms := rows[0]!.atoms.set! 2 rows[1]!.atoms[2]! })).isOk
 
 -- Both proof fields are filtered by the default builder. The expected type supplies the bound.
 example : reify (relationalize% (⟨2, by decide⟩ : Fin 4)) = .ok (⟨2, by decide⟩ : Fin 4) := by
@@ -108,5 +108,49 @@ example : reify (relationalize% (⟨2, by decide⟩ : Fin 4)) = .ok (⟨2, by de
 local instance : SpytialIdentity { n : Nat // n < 4 } := .asWritten
 example : reify (relationalize% (⟨2, by decide⟩ : { n : Nat // n < 4 })) =
     .ok (⟨2, by decide⟩ : { n : Nat // n < 4 }) := by cbv
+
+private structure Wrapper where
+  maps : Bool → Nat
+
+private instance : SpytialIdentity Wrapper := .asWritten
+#guard !(reify (α := Bool → Nat) (relationalize% (Wrapper.mk fun b => if b then 2 else 1))).isOk
+
+section
+-- All four predicates on Bool. The walk cannot decide the quantifier in the first one.
+local instance : SpytialEnum (Bool → Prop) :=
+  ⟨[fun _ => ∀ n : Nat, n = n, fun _ => False, fun b => b = true, fun b => b = false]⟩
+
+private def predicates := relationalize% (fun _p : Bool → Prop => (0 : Nat))
+-- The outer table puts its first domain element in column 1 of its first row.
+private def skippedId :=
+  ((predicates.data.fieldTuples "(Bool → Prop) → Nat" "maps").head!).atoms[1]!
+#guard (predicates.data.expectAtom skippedId "Bool → Prop").isOk
+#guard !(predicates.data.fieldTuples "Bool → Prop" "maps").isEmpty
+#guard !(reify (α := Bool → Prop) { predicates with root := skippedId }).isOk
+end
+
+public structure Ticket where
+  slot : Fin 4
+local instance : SpytialIdentity (Fin 4) := .asWritten
+public instance : SpytialIdentity Ticket := .asWritten
+deriving instance SpytialReify, LosslessIdentity for Ticket
+
+example (ticket : Ticket) : reify (Structural.relationalizeCandidate ticket) = .ok ticket :=
+  Structural.reify_relationalize_of_lossless ticket
+
+example (ticket : Ticket) :
+    reifyFieldPath (Structural.relationalizeCandidate ticket) ["slot", "val"] = .ok ticket.slot.val :=
+  Structural.reify_fieldPath _ rfl
+
+example : LosslessIdentity {n : Nat // n < 4} := by spytial_lossless
+
+private def ticketSample := Ticket.mk ⟨2, by decide⟩
+
+#eval show Lean.MetaM Unit from do
+  let v := Lean.mkConst ``ticketSample
+  let some result ← ClosedValue.relationalize? v | throwError "expected certified proof-field reconstruction"
+  discard <| Reify.certifyReification v result.datum
+  if (← ClosedValue.relationalize? v { filterProofs := false }).isSome then
+    throwError "the proof-erasing exposure was selected with proof filtering disabled"
 
 end ReificationRulesTest

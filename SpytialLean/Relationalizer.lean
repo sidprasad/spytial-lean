@@ -1611,10 +1611,11 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
   | .data =>
     modify (·.addRelation relName types relationId)
     let ids ← columns.mapM (·.mapM recurse)
-    for pt in points do
+    let evaluated ← points.mapM fun pt => do
       let resId ← recurse (← Meta.whnf (mkAppN fn (pick columns pt)))
-      let tuple := RelationalizerCore.functionTuple ownerId (pick ids pt) resId types
-      modify fun s => s.addTuple relName types tuple relationId
+      return (pick ids pt, resId)
+    modify fun s => { s with relations :=
+      (s.toGraph.writeFunctionTable ownerId ownerSig relName types evaluated).relations }
     return true
   | .prop =>
     -- decide every point before walking any atom: an undecided point bails
@@ -1628,18 +1629,14 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     -- orphans
     let mut ids := columns.map (·.map fun _ => (none : Option String))
     for pt in holds do
-      let mut inputs := #[]
       for col in [:pt.size] do
         let i := pt[col]!
-        let id ← match ids[col]![i]! with
-          | some id => pure id
-          | none => do
-            let id ← recurse columns[col]![i]!
-            ids := ids.set! col (ids[col]!.set! i (some id))
-            pure id
-        inputs := inputs.push id
-      let tuple := RelationalizerCore.predicateTuple ownerId inputs types
-      modify fun s => s.addTuple relName types tuple relationId
+        if ids[col]![i]!.isNone then
+          let id ← recurse columns[col]![i]!
+          ids := ids.set! col (ids[col]!.set! i (some id))
+    let positive := holds.map fun pt => (pick ids pt).map Option.get!
+    modify fun s => { s with relations :=
+      (s.toGraph.writePredicateTable ownerId ownerSig relName types positive).relations }
     return true
 
 /-! ### Instance-evaluated leaf labels

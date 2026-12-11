@@ -36,7 +36,7 @@ one such lemma per constructor, then uses those lemmas to prove reconstruction b
 | Structure exposed by projection | The structure name and its named projections, when they give the constructor's field schema. |
 | Reused atom | Both incoming edges lead to the same reconstructed subvalue. The sharing key must preserve the full exposed structure. |
 | Filtered proof field | A decoder can reconstruct a proof from the retained data when the property is decidable. Proof irrelevance gives the original value, as in `Fin n` and `Subtype`. |
-| Finite function or predicate table | Read input columns and the result for each point, or take membership in the predicate's positive rows. An empty registered predicate table represents the constantly false predicate when tabulation is complete. |
+| Finite function or predicate table | Read input columns and the result for each point, or take membership in the predicate's positive rows. An empty registered table determines the constantly false predicate when the owner is unique and enumeration is complete. |
 
 For values with certified structural exposure and lossless sharing, the literal, constructor
 and field inverses give a theorem about every field path. If following
@@ -54,9 +54,12 @@ example (xs : List Nat) : reify (Structural.relationalizeCandidate xs) = .ok xs 
   Structural.reify_relationalize_of_lossless xs
 ```
 
-The expression walker also emits tables. Their inverse laws assume complete enumeration and
-successful decoding of the individual columns. A single observed function result determines
-only that point. [Table inverse laws](../SpytialLean/TableReification.lean)
+For tables, `reifyFunction_writeTable` and `reifyPredicate_writeTable` recover the function
+after the graph write used by the expression walker. The hypotheses require a complete
+domain enumeration, correctly decoded columns, and a fresh table for the owner. An empty
+extension needs a unique possible owner because the datum registers each field per type.
+Deciding which points hold and reducing function applications take place in Lean's expression
+adapter. A single observed function result determines only that point. [Table inverse laws](../SpytialLean/TableReification.lean)
 
 A hole, a stuck match's scrutinees, an opaque leaf, or a projected-away data field can leave
 several values possible. For a concrete counterexample, the default walk emits the same rooted

@@ -61,7 +61,7 @@ private meta def selectedKey (type value : Expr) : MetaM (Option IdentityKey) :=
 
 -- Admission inspects structure and policies, but never builds a graph. The finite typed node
 -- bounds this traversal. Type tags must also distinguish the Lean types present in this value.
-private meta partial def prepare (original : Expr) (node : Node IdentityKey IdentityKey) :
+private meta partial def prepare (filterProofs : Bool) (original : Expr) (node : Node IdentityKey IdentityKey) :
     StateT (Std.HashMap IdentityKey ExprStructEq) MetaM Source := do
   let originalType ← inferType original
   if originalType.isAppOf ``Raw || originalType.isAppOf ``Viewed then liftM decline
@@ -92,13 +92,17 @@ private meta partial def prepare (original : Expr) (node : Node IdentityKey Iden
         let some (.ctorInfo info) := (← getEnv).find? constructor | liftM decline
         unless label == shortName constructor do liftM decline
         let arguments := reduced.getAppArgs.extract info.numParams reduced.getAppArgs.size
-        unless arguments.size == children.length do liftM decline
         let names := ctorDataBinderNames info
         let mut fields := []
-        for ((name, child), index) in children.zipIdx do
+        let mut remaining := children
+        for (argument, index) in arguments.zipIdx do
+          if filterProofs && (← isProofArg argument) then continue
+          let (name, child) :: tail := remaining | liftM decline
+          remaining := tail
           unless name == fieldRelName (shortName constructor) names index do liftM decline
-          let source ← prepare arguments[index]! child
+          let source ← prepare filterProofs argument child
           fields := (name, source) :: fields
+        unless remaining.isEmpty do liftM decline
         pure fields.reverse
   return .node original reduced fields
 
@@ -140,7 +144,7 @@ public meta def relationalize? (value : Expr) (cfg : WalkConfig := {})
     let exposed ← instantiateMVars (← mkAppM ``StructuralExposure.nodeOf #[value])
     let nodeType ← inferType exposed
     let node ← evalClosed (Node IdentityKey IdentityKey) nodeType exposed
-    let (source, _) ← (prepare value node).run {}
+    let (source, _) ← (prepare cfg.filterProofs value node).run {}
     let datum := RelationalizerCore.walk node
     let (_, state) ← (attach datum.data datum.root source).run {}
     return some {
