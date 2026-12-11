@@ -23,6 +23,15 @@ public structure RelationData where
   types : Array String
   tuples : Array JsonTuple
 
+/-- A finite function contributes its input columns and one result after the owner. -/
+@[expose] public def functionTuple (owner : String) (inputs : Array String)
+    (result : String) (types : Array String) : JsonTuple :=
+  { atoms := (#[owner] ++ inputs).push result, types }
+
+/-- A finite predicate contributes the input columns of each true point after the owner. -/
+@[expose] public def predicateTuple (owner : String) (inputs types : Array String) : JsonTuple :=
+  { atoms := #[owner] ++ inputs, types }
+
 /-- The graph state shared by relationalization frontends. -/
 public structure Graph where
   atoms : Array JsonAtom := #[]
@@ -110,6 +119,24 @@ public structure Engine (typeKey : Type u) (valueKey : Type v)
     (name : String) (types : Array String) (id : String := name) : Graph :=
   if graph.relations.contains id then graph
   else { graph with relations := graph.relations.insert id { name, types, tuples := #[] } }
+
+/-- Install all rows of a completed tabulation, preserving rows emitted for other owners. -/
+@[expose] public def Graph.writeTable (graph : Graph) (ownerType field : String)
+    (types : Array String) (rows : Array JsonTuple) : Graph :=
+  let id := fieldRelationId ownerType field
+  let prior := graph.relations.getD id { name := field, types, tuples := #[] }
+  { graph with relations := graph.relations.insert id { prior with tuples := prior.tuples ++ rows } }
+
+/-- Emit one row for each evaluated input and result. -/
+@[expose] public def Graph.writeFunctionTable (graph : Graph) (owner ownerType field : String)
+    (types : Array String) (points : Array (Array String × String)) : Graph :=
+  graph.writeTable ownerType field types (points.map fun (args, result) =>
+    functionTuple owner args result types)
+
+/-- Emit one row for each positive point, including an empty relation for no positive points. -/
+@[expose] public def Graph.writePredicateTable (graph : Graph) (owner ownerType field : String)
+    (types : Array String) (positive : Array (Array String)) : Graph :=
+  graph.writeTable ownerType field types (positive.map fun args => predicateTuple owner args types)
 
 /-- Materialize the ordinary relational datum represented by the graph state. -/
 @[expose] public def Graph.toDataInstance (graph : Graph) : JsonDataInstance :=

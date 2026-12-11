@@ -164,6 +164,17 @@ public theorem relationalize_nat_roundtrip :
   apply reify_of_structurallyRepresents
   decide_cbv
 
+/-- The default walk leaves a function over an unenumerated domain as a labeled lambda atom.
+These two closed functions produce the identical rooted datum and disagree at zero. -/
+public theorem no_left_inverse_for_untabulated_functions :
+    ¬ ∃ read : RootedJsonDataInstance → Except ReifyError (Nat → Nat),
+      read (relationalize% (fun _x : Nat => (0 : Nat))) = .ok (fun _ => 0) ∧
+      read (relationalize% (fun _x : Nat => (1 : Nat))) = .ok (fun _ => 1) := by
+  rintro ⟨read, zero, one⟩
+  have equal : (fun _ : Nat => (0 : Nat)) = (fun _ : Nat => (1 : Nat)) :=
+    Except.ok.inj (zero.symm.trans one)
+  exact Nat.zero_ne_one (congrFun equal 0)
+
 end
 
 end SpytialLean.Reify

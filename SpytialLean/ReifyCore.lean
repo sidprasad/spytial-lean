@@ -86,6 +86,12 @@ public def decodeChildWith (datum : JsonDataInstance) (owner field : String)
   | .error error => .error error
   | .ok child => decode child
 
+/-- Inverse step for a binary field edge. -/
+public theorem decodeChildWith_of_child {datum : JsonDataInstance} {owner field child : String}
+    (found : datum.child owner field = .ok child) (decode : String → Except ReifyError α) :
+    datum.decodeChildWith owner field decode = decode child := by
+  simp [decodeChildWith, found]
+
 /-- Check a field relation using a caller-supplied structural checker. -/
 @[expose] public def childRepresentsWith (datum : JsonDataInstance) (owner field : String)
     (represents : String → α → Bool) (value : α) : Bool :=
@@ -159,6 +165,22 @@ public theorem constructorRepresents_mono
       simp only [atom, Bool.and_eq_true] at represented ⊢
       exact ⟨represented.1, complete represented.2⟩
 
+/-- When the default walker exposes a structure by its projections it labels the owner with
+the structure name. Both tags select the same constructor and the same field relations. -/
+@[expose] public def projectedStructureRepresents (datum : JsonDataInstance)
+    (root type ctor : String) (fields : Bool) : Bool :=
+  match datum.expectAtom root type with
+  | .error _ => false
+  | .ok atom => (atom.label == ctor || atom.label == type) && fields
+
+public theorem projectedStructureRepresents_of_constructor
+    {datum : JsonDataInstance} {root type ctor : String} {source target : Bool}
+    (complete : source = true → target = true)
+    (represented : datum.constructorRepresents root type ctor source = true) :
+    datum.projectedStructureRepresents root type ctor target = true := by
+  cases found : datum.expectAtom root type <;>
+    simp_all [constructorRepresents, projectedStructureRepresents]
+
 end JsonDataInstance
 
 /-- Opt-in support for reconstructing values of `α` from the existing Spytial relationalizer.
@@ -183,7 +205,7 @@ public class StructuralReification (α : Type u) [SpytialReify α] where
 namespace SpytialReify
 
 /-- Invoke the registered decoder at one atom. -/
-public def decodeAt {α : Type u} [SpytialReify α]
+@[expose] public def decodeAt {α : Type u} [SpytialReify α]
     (datum : JsonDataInstance) (root : String)
     (fuel : Nat) : Except ReifyError α :=
   SpytialReify.reifyAt datum root fuel
@@ -228,7 +250,7 @@ opt-in `spytial.certifyReification` kernel-checks reconstruction of the exact da
 `#spytial` or `relationalize%`. The integration needs the generated instances and executable host
 code (a `meta import` for imported definitions). These are setup requirements for the capability,
 not a claim that every expression or inspection mode is handled by the proved route. -/
-public def reify {α : Type u} [SpytialReify α]
+@[expose] public def reify {α : Type u} [SpytialReify α]
     (datum : RootedJsonDataInstance) : Except ReifyError α :=
   SpytialReify.decodeAt datum.data datum.root (datum.data.atoms.size + 1)
 
@@ -358,6 +380,14 @@ public def reifyNatAt (datum : JsonDataInstance) (root : String) (fuel : Nat) :
 
 public instance : SpytialReify Nat := ⟨reifyNatAt⟩
 
+/-- Inverse of the walker's natural literal rule, at any atom in the datum. -/
+public theorem decodeAt_nat_literal {datum : JsonDataInstance} {root : String} {atom : JsonAtom}
+    {value fuel : Nat} (found : datum.expectAtom root "Nat" = .ok atom)
+    (label : atom.label = value.repr) :
+    SpytialReify.decodeAt datum root (fuel + 1) = .ok value := by
+  change reifyNatAt datum root (fuel + 1) = .ok value
+  simp [reifyNatAt, found, label]
+
 @[expose] public def natRepresentsAt
     (datum : JsonDataInstance) (root : String) (fuel : Nat) (value : Nat) : Bool :=
   match fuel with
@@ -399,6 +429,14 @@ public def reifyStringAt (datum : JsonDataInstance) (root : String) (fuel : Nat)
 
 public instance : SpytialReify String := ⟨reifyStringAt⟩
 
+/-- Inverse of the walker's quoted string literal rule, including quotes inside the value. -/
+public theorem decodeAt_string_literal {datum : JsonDataInstance} {root : String} {atom : JsonAtom}
+    {value : String} {fuel : Nat} (found : datum.expectAtom root "String" = .ok atom)
+    (label : atom.label = "\"" ++ value ++ "\"") :
+    SpytialReify.decodeAt datum root (fuel + 1) = .ok value := by
+  change reifyStringAt datum root (fuel + 1) = .ok value
+  simp [reifyStringAt, found, label, unquoteLabel?]
+
 @[expose] public def stringRepresentsAt
     (datum : JsonDataInstance) (root : String) (fuel : Nat) (value : String) : Bool :=
   match fuel with
@@ -419,7 +457,7 @@ public theorem reifyStringAt_complete
       | error error => simp [stringRepresentsAt, ha] at h
       | ok atom =>
           simp only [stringRepresentsAt, ha, beq_iff_eq] at h
-          simp [reifyStringAt, ha, h, unquoteLabel?]
+          exact decodeAt_string_literal (fuel := fuel) ha h
 
 public instance : StructuralReification String where
   representsAt := stringRepresentsAt

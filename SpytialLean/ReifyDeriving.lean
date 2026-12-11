@@ -22,6 +22,8 @@ public meta structure CtorPlan where
   label : String
   numParams : Nat
   fields : Array FieldPlan
+  /-- The projection branch emits the structure name and its projection names. -/
+  acceptsProjectionTag : Bool := false
 
 public meta structure Plan where
   declName : Name
@@ -129,11 +131,15 @@ public meta def mkPlan (declName : Name) : TermElabM Plan := do
           recursive
         }
       return fields
+    let env ← getEnv
+    let acceptsProjectionTag := isStructure env declName && shortName declName != shortName constructor &&
+      (getStructureFields env declName).map (·.toString (escape := false)) == fields.map (·.relation)
     ctors := ctors.push {
       name := constructor
       label := shortName constructor
       numParams := info.numParams
       fields
+      acceptsProjectionTag
     }
   return { declName, indVal, argNames, ctors }
 
@@ -160,31 +166,35 @@ private meta def mkBinders (plan : Plan) (includeStructural : Bool := false) :
       binders := binders.push binder
   return binders
 
-private meta def mkCtorBody (names : DecoderNames) (constructor : CtorPlan)
-    (datum root fuel : Ident) : TermElabM Term := do
-  let mut fields : Array Ident := #[]
-  for _ in constructor.fields do
-    fields := fields.push (mkIdent (← mkFreshUserName `field))
+private meta def mkCtorApp (constructor : CtorPlan) (fields : Array Ident) : TermElabM Term := do
   -- Constructor fields include implicit and instance binders. Apply every decoded field
   -- explicitly so elaboration cannot infer or synthesize a different value for a hidden field.
   let mut arguments : Array Term := #[]
   for _ in [:constructor.numParams] do
     arguments := arguments.push (← `(_))
   arguments := arguments ++ fields.map (fun field => ⟨field.raw⟩)
-  let value ← `(@$(mkCIdent constructor.name):ident $arguments:term*)
+  `(@$(mkCIdent constructor.name):ident $arguments:term*)
+
+private meta def mkDecodeField (names : DecoderNames) (fieldPlan : FieldPlan)
+    (datum root fuel : Ident) : TermElabM Term := do
+  let child := mkIdent (← mkFreshUserName `child)
+  let decode ← if fieldPlan.recursive then
+    `(fun $child:ident => $(mkIdent names.reifyAt) $datum:ident $child:ident $fuel:ident)
+  else
+    `(fun $child:ident => SpytialLean.SpytialReify.decodeAt (α := $(fieldPlan.type))
+      $datum:ident $child:ident $fuel:ident)
+  `(SpytialLean.JsonDataInstance.decodeChildWith
+    $datum:ident $root:ident $(quote fieldPlan.relation) $decode:term)
+
+private meta def mkCtorBody (names : DecoderNames) (constructor : CtorPlan)
+    (datum root fuel : Ident) : TermElabM Term := do
+  let fields ← constructor.fields.mapM fun _ => return mkIdent (← mkFreshUserName `field)
+  let value ← mkCtorApp constructor fields
   let mut body ← `(Except.ok $value)
   for index in (List.range constructor.fields.size).reverse do
     let field := fields[index]!
     let decodeError := mkIdent (← mkFreshUserName `error)
-    let fieldPlan := constructor.fields[index]!
-    let child := mkIdent (← mkFreshUserName `child)
-    let decodeChild ← if fieldPlan.recursive then
-      `(fun $child:ident => $(mkIdent names.reifyAt) $datum:ident $child:ident $fuel:ident)
-    else
-      `(fun $child:ident => SpytialLean.SpytialReify.decodeAt (α := $(fieldPlan.type))
-        $datum:ident $child:ident $fuel:ident)
-    let decode ← `(SpytialLean.JsonDataInstance.decodeChildWith
-      $datum:ident $root:ident $(quote fieldPlan.relation) $decodeChild:term)
+    let decode ← mkDecodeField names constructor.fields[index]! datum root fuel
     body ← `(match $decode:term with
       | Except.error $decodeError:ident => Except.error $decodeError:ident
       | Except.ok $field:ident => $body:term)
@@ -207,6 +217,8 @@ private meta def mkDecoder (plan : Plan) (names : DecoderNames) :
     let body ← mkCtorBody names constructor datum root nextFuel
     labelAlts := labelAlts.push
       (← `(matchAltExpr| | $(quote constructor.label) => $body:term))
+    if constructor.acceptsProjectionTag then
+      labelAlts := labelAlts.push (← `(matchAltExpr| | $(quote (shortName plan.declName)) => $body:term))
   labelAlts := labelAlts.push
     (← `(matchAltExpr| | _ => SpytialLean.reifyError "reify: unknown constructor"))
   let labelMatch ← `(match ($atom:ident).label with $labelAlts:matchAlt*)
@@ -243,15 +255,15 @@ private meta def mkFieldRepresentation (names : DecoderNames) (fieldPlan : Field
 
 private meta def mkCtorRepresentation (names : DecoderNames) (plan : Plan)
     (constructor : CtorPlan) (datum root fuel : Ident) : TermElabM (TSyntax ``matchAlt) := do
-  let mut fields : Array Ident := #[]
-  for _ in constructor.fields do
-    fields := fields.push (mkIdent (← mkFreshUserName `field))
+  let fields ← constructor.fields.mapM fun _ => return mkIdent (← mkFreshUserName `field)
   let mut fieldChecks ← `(true)
   for index in (List.range constructor.fields.size).reverse do
     let check ← mkFieldRepresentation names constructor.fields[index]!
       datum root fuel fields[index]!
     fieldChecks ← `($check:term && $fieldChecks:term)
-  let body ← `(SpytialLean.JsonDataInstance.constructorRepresents
+  let check := mkIdent (if constructor.acceptsProjectionTag then
+    ``JsonDataInstance.projectedStructureRepresents else ``JsonDataInstance.constructorRepresents)
+  let body ← `($check:ident
     $datum:ident $root:ident $(quote (shortName plan.declName))
       $(quote constructor.label) $fieldChecks:term)
   let mut arguments : Array Term := #[]
@@ -300,14 +312,53 @@ private abbrev SimpArg := TSyntax
 private meta def mkSimpArg (term : Term) : TermElabM SimpArg :=
   `(Lean.Parser.Tactic.simpLemma| $term:term)
 
-private meta def mkFieldDecoder (names : DecoderNames) (fieldPlan : FieldPlan)
-    (datum fuel : Ident) : TermElabM Term := do
-  let child := mkIdent (← mkFreshUserName `child)
-  if fieldPlan.recursive then
-    `(fun $child:ident => $(mkIdent names.reifyAt) $datum:ident $child:ident $fuel:ident)
-  else
-    `(fun $child:ident => SpytialLean.SpytialReify.decodeAt (α := $(fieldPlan.type))
-      $datum:ident $child:ident $fuel:ident)
+private meta def ctorInverseName (names : DecoderNames) (constructor : CtorPlan) : Name :=
+  (names.reifyAt.str "ofCtor").str constructor.label
+
+open TSyntax.Compat in
+/-- One inverse rule per constructor. Its premises are local to the emitted atom and its fields,
+so it also applies to a constructor embedded in a larger datum. -/
+private meta def mkCtorInverse (plan : Plan) (names : DecoderNames) (constructor : CtorPlan) :
+    TermElabM (TSyntax `command) := do
+  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let binders ← mkBinders plan
+  let datum := mkIdent (← mkFreshUserName `datum)
+  let root := mkIdent (← mkFreshUserName `root)
+  let fuel := mkIdent (← mkFreshUserName `fuel)
+  let atom := mkIdent (← mkFreshUserName `atom)
+  let found := mkIdent (← mkFreshUserName `found)
+  let tag := mkIdent (← mkFreshUserName `tag)
+  let decoder := mkIdent names.reifyAt
+  let mut fields := #[]
+  let mut premises : Array (TSyntax ``bracketedBinder) := #[]
+  let mut rewrites := #[← mkSimpArg decoder, ← mkSimpArg found, ← mkSimpArg tag]
+  for fieldPlan in constructor.fields do
+    let field := mkIdent (← mkFreshUserName `field)
+    let decoded := mkIdent (← mkFreshUserName `decoded)
+    let read ← mkDecodeField names fieldPlan datum root fuel
+    fields := fields.push field
+    premises := premises.push (← `(bracketedBinderF| {$field:ident : $(fieldPlan.type)}))
+    premises := premises.push (← `(bracketedBinderF|
+      ($decoded:ident : $read:term = Except.ok $field:ident)))
+    rewrites := rewrites.push (← mkSimpArg decoded)
+  let value ← mkCtorApp constructor fields
+  let tagType ← if constructor.acceptsProjectionTag then
+    `(($atom:ident).label = $(quote constructor.label) ∨
+      ($atom:ident).label = $(quote (shortName plan.declName)))
+  else `(($atom:ident).label = $(quote constructor.label))
+  let finish ← if constructor.acceptsProjectionTag then
+    `(tactic| rcases $tag:ident with $tag:ident | $tag:ident <;> simp [$rewrites,*])
+  else `(tactic| simp [$rewrites,*])
+  `(theorem $(mkIdent (ctorInverseName names constructor)):ident $binders:bracketedBinder*
+        {$datum:ident : JsonDataInstance} {$root:ident : String} {$atom:ident : JsonAtom}
+        ($fuel:ident : Nat)
+        ($found:ident : JsonDataInstance.expectAtom $datum:ident $root:ident
+          $(quote (shortName plan.declName)) = Except.ok $atom:ident)
+        ($tag:ident : $tagType:term)
+        $premises:bracketedBinder* :
+        ($decoder:ident $datum:ident $root:ident ($fuel:ident + 1) : Except ReifyError $indApp) =
+          Except.ok $value:term := by
+      $finish:tactic)
 
 private meta def mkFieldComplete (fieldPlan : FieldPlan)
     (datum field inductionHypothesis childHypothesis : Ident) : TermElabM Term := do
@@ -330,62 +381,31 @@ private meta def mkCtorCompleteAlt (names : DecoderNames) (plan : Plan)
   let atom := mkIdent (← mkFreshUserName `atom)
   let error := mkIdent (← mkFreshUserName `error)
   let labelProof ← andComponent hypothesis 0
-  let mut decodedFields : Array Ident := #[]
-  for _ in constructor.fields do
-    decodedFields := decodedFields.push (mkIdent (← mkFreshUserName `decodedField))
-
-  let mut fieldTactics : Array (TSyntax `tactic) := #[]
-  for index in List.range constructor.fields.size do
-    let fieldPlan := constructor.fields[index]!
-    let field := fields[index]!
-    let decoded := decodedFields[index]!
-    let decoder ← mkFieldDecoder names fieldPlan datum fuel
-    let decode ← `(SpytialLean.JsonDataInstance.decodeChildWith
-      $datum:ident $root:ident $(quote fieldPlan.relation) $decoder:term)
+  let mut decodedFields : Array Term := #[]
+  for (fieldPlan, index) in constructor.fields.zipIdx do
     let childHypothesis := mkIdent (← mkFreshUserName `childHypothesis)
-    let complete ← mkFieldComplete fieldPlan datum field inductionHypothesis
-      childHypothesis
+    let complete ← mkFieldComplete fieldPlan datum fields[index]! inductionHypothesis childHypothesis
     let fieldEvidence ← andComponent hypothesis (index + 1)
-    let proof ← `(SpytialLean.JsonDataInstance.decodeChildWith_complete
-      $complete:term $fieldEvidence:term)
-    let haveField ← `(tactic| have $decoded:ident :
-      $decode:term = Except.ok $field:ident := $proof:term)
-    fieldTactics := fieldTactics.push haveField
+    decodedFields := decodedFields.push (← `(SpytialLean.JsonDataInstance.decodeChildWith_complete
+      $complete:term $fieldEvidence:term))
 
   let caseName := mkIdent constructor.name.getString!.toName
   let currentNamespace ← getCurrNamespace
   let representsAt := mkIdentFrom (← getRef) (currentNamespace ++ names.representsAt)
-  let reifyAt := mkIdentFrom (← getRef) (currentNamespace ++ names.reifyAt)
+  let inverse := mkIdentFrom (← getRef) (currentNamespace ++ ctorInverseName names constructor)
   let representsAtArg ← mkSimpArg representsAt
-  let mut decoderArgs : Array SimpArg := #[
-    ← mkSimpArg reifyAt, ← mkSimpArg atomEquation, ← mkSimpArg labelProof
-  ]
-  for decodedField in decodedFields do
-    decoderArgs := decoderArgs.push (← mkSimpArg decodedField)
-  let constructorArg ←
-    mkSimpArg (mkIdent ``SpytialLean.JsonDataInstance.constructorRepresents)
+  let constructorArg ← mkSimpArg (mkIdent (if constructor.acceptsProjectionTag then
+    ``JsonDataInstance.projectedStructureRepresents else ``JsonDataInstance.constructorRepresents))
   let atomEquationArg ← mkSimpArg atomEquation
-  if fieldTactics.isEmpty then
-    `(Lean.Parser.Tactic.inductionAlt| | @$caseName:ident $fields:ident* =>
+  `(Lean.Parser.Tactic.inductionAlt| | @$caseName:ident $fields:ident* =>
       cases $atomEquation:ident : SpytialLean.JsonDataInstance.expectAtom
           $datum:ident $root:ident $(quote (shortName plan.declName)) with
       | error $error:ident =>
           simp [$representsAtArg, $constructorArg, $atomEquationArg] at $hypothesis:ident
       | ok $atom:ident =>
           simp only [$representsAtArg, $constructorArg, $atomEquationArg,
-            Bool.and_eq_true, beq_iff_eq] at $hypothesis:ident
-          simp [$decoderArgs,*])
-  else
-    `(Lean.Parser.Tactic.inductionAlt| | @$caseName:ident $fields:ident* =>
-      cases $atomEquation:ident : SpytialLean.JsonDataInstance.expectAtom
-          $datum:ident $root:ident $(quote (shortName plan.declName)) with
-      | error $error:ident =>
-          simp [$representsAtArg, $constructorArg, $atomEquationArg] at $hypothesis:ident
-      | ok $atom:ident =>
-          simp only [$representsAtArg, $constructorArg, $atomEquationArg,
-            Bool.and_eq_true, beq_iff_eq] at $hypothesis:ident
-          $fieldTactics:tactic*
-          simp [$decoderArgs,*])
+            Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at $hypothesis:ident
+          exact $inverse:ident $fuel:ident $atomEquation:ident $labelProof:term $decodedFields:term*)
 
 open TSyntax.Compat in
 private meta def mkComplete (plan : Plan) (names : DecoderNames) :
@@ -575,13 +595,15 @@ private meta def mkExposureCompleteAlt
     fields := fields.push (mkIdent (← mkFreshUserName `field))
   let fieldsComplete ←
     mkExposedFieldsComplete constructor fields datum fuel inductionHypothesis
+  let complete := mkIdent (if constructor.acceptsProjectionTag then
+    ``JsonDataInstance.projectedStructureRepresents_of_constructor else
+    ``JsonDataInstance.constructorRepresents_mono)
   let caseName := mkIdent constructor.name.getString!.toName
   `(Lean.Parser.Tactic.inductionAlt| | @$caseName:ident $fields:ident* =>
     simp only [$exposeArg, $representsArg, ExposedValue.withIdentity,
       StructuralEncoding.Node.representsAt, List.all_cons, List.all_nil]
       at $represented:ident ⊢
-    exact JsonDataInstance.constructorRepresents_mono
-      $fieldsComplete:term $represented:ident)
+    exact $complete:ident $fieldsComplete:term $represented:ident)
 
 open TSyntax.Compat in
 private meta def mkExposureInstance (plan : Plan) (decoderNames : DecoderNames)
@@ -626,9 +648,9 @@ private meta def mkExposureInstance (plan : Plan) (decoderNames : DecoderNames)
 
 /-- Derive structural reconstruction for an algebraic datatype.
 
-The handler generates a graph decoder, an independent structural checker, their completeness proof,
-and a typed exposure consumed by the shared relationalization engine. There is no second
-relationalizer and no second deriving clause.
+The handler generates a graph decoder and one local inverse lemma per constructor. Its
+completeness proof applies those lemmas to the independently checked graph. The typed
+exposure supplies the constructor and field structure to the shared walker.
 
 The supported declarations are regular, first-order, non-indexed inductive types and structures.
 Explicit, implicit, strict-implicit, and instance-implicit data fields are reconstructed from their
@@ -638,7 +660,8 @@ within each constructor.
 The generated decoder and typed exposure use exactly the constructor labels and field-relation
 names emitted by the expression adapter's default constructor handling. Type parameters require
 `SpytialReify` and `StructuralReification` instances, and direct regular recursion is bounded by the
-datum's atom count.
+datum's atom count. For a structure with the same field schema, the decoder also accepts the
+structure name used by the projection rule.
 
 Relation-name-colliding fields, dependent/indexed families, mutual and nested
 recursion, and proof-, type-, or function-valued fields are rejected with a diagnostic. A type with
@@ -655,6 +678,8 @@ public meta def mkSpytialReifyHandler (declNames : Array Name) : CommandElabM Bo
       let exposureNames ← liftTermElabM <| mkExposureNames plan
       elabCommand (← liftTermElabM <| mkDecoder plan decoderNames)
       elabCommand (← liftTermElabM <| mkInstance plan decoderNames)
+      for constructor in plan.ctors do
+        elabCommand (← liftTermElabM <| mkCtorInverse plan decoderNames constructor)
       elabCommand (← liftTermElabM <| mkRepresentsAt plan decoderNames)
       elabCommand (← liftTermElabM <| mkComplete plan decoderNames)
       elabCommand (← liftTermElabM <| mkStructuralInstance plan decoderNames)

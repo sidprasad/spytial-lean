@@ -36,6 +36,11 @@ private meta partial def collect (type : Expr) (members : Array Member := #[]) :
     return (← withTransparency .all <| whnf (mkApp key value)).isAppOf ``Option.none
   let members := members.push { type, node, key, noKey }
   if type.isConstOf ``Nat || type.isConstOf ``String then return members
+  -- The proof-carrying structures expose only their retained value under the val field.
+  if type.isAppOf ``Fin || type.isAppOf ``Subtype then
+    let child := if type.isAppOf ``Fin then Lean.mkConst ``Nat else type.getAppArgs[0]!
+    let result ← collect child members
+    return (result.filter (·.type != type)).push members.back!
   let info ← getConstInfoInduct type.getAppFn.constName!
   discard <| SpytialReify.Deriving.mkPlan info.name
   let mut result := members

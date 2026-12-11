@@ -58,6 +58,10 @@ parameterized type, use `instance : LosslessIdentity (T ...) := by spytial_lossl
 `Structural.reify_relationalize_of_lossless` then proves
 `reify (Structural.relationalizeCandidate value) = Except.ok value` for every value.
 
+For example, `instSpytialReifyList_decodeAt.ofCtor.cons` rebuilds a cons cell from its tag
+and the decoded head and tail. `Structural.reify_fieldPath` applies the same inverse inside
+an enclosing value. [Default rules and their inverse laws](metatheory/SpytialLeanInspectionSemantics.lean)
+
 Automatic deriving supports regular first-order, non-indexed inductive types and
 structures, including explicit, implicit, strict-implicit, and instance-implicit
 data fields. Hidden fields are decoded from their relations and passed explicitly
@@ -66,6 +70,14 @@ The current handler requires distinct field-relation names within a constructor
 and does not yet derive dependent/indexed families, mutual or nested recursion,
 or proof-, type-, or function-valued fields. These are deriving limitations;
 additional types can supply matching instances and proofs directly.
+
+The default expression walker can tabulate finite functions and predicates. Both root
+decoders take the expected function signature and a reader for the input columns.
+`SpytialReify.ofFunctionTable` also takes a complete domain enumeration and uses decidable
+equality on results to reject conflicting rows. `SpytialReify.ofPredicateTable` reads the
+positive rows. An empty table is recoverable when the field relation exists and the owner
+is the only atom of its type. The corresponding field decoders accept an owner and field name.
+`Fin n` and decidable subtypes support structural reconstruction inside derived values.
 
 ## Prerequisites
 
