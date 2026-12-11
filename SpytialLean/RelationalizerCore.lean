@@ -23,6 +23,15 @@ public structure RelationData where
   types : Array String
   tuples : Array JsonTuple
 
+/-- A finite function contributes its input columns and one result after the owner. -/
+@[expose] public def functionTuple (owner : String) (inputs : Array String)
+    (result : String) (types : Array String) : JsonTuple :=
+  { atoms := (#[owner] ++ inputs).push result, types }
+
+/-- A finite predicate contributes the input columns of each true point after the owner. -/
+@[expose] public def predicateTuple (owner : String) (inputs types : Array String) : JsonTuple :=
+  { atoms := #[owner] ++ inputs, types }
+
 /-- The graph state shared by relationalization frontends. -/
 public structure Graph where
   atoms : Array JsonAtom := #[]

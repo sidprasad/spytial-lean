@@ -1613,8 +1613,8 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     let ids ← columns.mapM (·.mapM recurse)
     for pt in points do
       let resId ← recurse (← Meta.whnf (mkAppN fn (pick columns pt)))
-      let atoms := #[ownerId] ++ pick ids pt ++ #[resId]
-      modify fun s => s.addTuple relName types { atoms, types } relationId
+      let tuple := RelationalizerCore.functionTuple ownerId (pick ids pt) resId types
+      modify fun s => s.addTuple relName types tuple relationId
     return true
   | .prop =>
     -- decide every point before walking any atom: an undecided point bails
@@ -1628,7 +1628,7 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     -- orphans
     let mut ids := columns.map (·.map fun _ => (none : Option String))
     for pt in holds do
-      let mut atoms := #[ownerId]
+      let mut inputs := #[]
       for col in [:pt.size] do
         let i := pt[col]!
         let id ← match ids[col]![i]! with
@@ -1637,8 +1637,9 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
             let id ← recurse columns[col]![i]!
             ids := ids.set! col (ids[col]!.set! i (some id))
             pure id
-        atoms := atoms.push id
-      modify fun s => s.addTuple relName types { atoms, types } relationId
+        inputs := inputs.push id
+      let tuple := RelationalizerCore.predicateTuple ownerId inputs types
+      modify fun s => s.addTuple relName types tuple relationId
     return true
 
 /-! ### Instance-evaluated leaf labels

@@ -16,6 +16,8 @@ public import SpytialLean.ReifyCore
 public import SpytialLean.StructuralExposure
 public import SpytialLean.LosslessIdentity
 public import SpytialLean.ReconstructionInvariance
+public import SpytialLean.StructuralReconstruction
+public import SpytialLean.TableReification
 public meta import SpytialLean.LosslessIdentityDeriving
 public meta import SpytialLean.Reify
 public meta import SpytialLean.InContext
