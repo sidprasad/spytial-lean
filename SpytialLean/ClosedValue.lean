@@ -69,7 +69,7 @@ private meta partial def prepare (filterProofs : Bool) (original : Expr) (node :
   let type ← whnf (← inferType reduced)
   let head := type.getAppFn.constName!
   if (getSpytialRelationalizerName? (← getEnv) head).isSome then liftM decline
-  let .value identity typeName label children := node
+  let .value identity typeName head children := node
   let expectedKey ← selectedKey type reduced
   match identity, expectedKey with
   | .asWritten, none => pure ()
@@ -82,15 +82,15 @@ private meta partial def prepare (filterProofs : Bool) (original : Expr) (node :
   unless typeName == (← sigOfType type) do liftM decline
   let fields ← match reduced with
     | .lit (.natVal n) =>
-        unless label == toString n && children.isEmpty do liftM decline
+        unless head == .literal (toString n) && children.isEmpty do liftM decline
         pure []
     | .lit (.strVal value) =>
-        unless label == "\"" ++ value ++ "\"" && children.isEmpty do liftM decline
+        unless head == .literal ("\"" ++ value ++ "\"") && children.isEmpty do liftM decline
         pure []
     | _ =>
         let .const constructor _ := reduced.getAppFn | liftM decline
         let some (.ctorInfo info) := (← getEnv).find? constructor | liftM decline
-        unless label == shortName constructor do liftM decline
+        unless head == .ctor (shortName constructor) constructor.toString do liftM decline
         let arguments := reduced.getAppArgs.extract info.numParams reduced.getAppArgs.size
         let names := ctorDataBinderNames info
         let mut fields := []

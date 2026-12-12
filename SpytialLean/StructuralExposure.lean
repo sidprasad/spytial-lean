@@ -82,14 +82,14 @@ public instance (priority := 1) : ValueIdentity alpha where
 /-- One exposed value before its own identity policy is attached. -/
 public structure ExposedValue where
   typeName : String
-  label : String
+  head : RelationalizerCore.Head
   fields : List (String × RelationalizerCore.Node IdentityKey IdentityKey) := []
 
 /-- Attach a value's identity policy to its exposed structural payload. -/
 @[expose] public def ExposedValue.withIdentity [ValueIdentity alpha]
     (typeKey : IdentityKey) (value : alpha) (node : ExposedValue) :
     RelationalizerCore.Node IdentityKey IdentityKey :=
-  .value (valueIdentity typeKey value) node.typeName node.label node.fields
+  .value (valueIdentity typeKey value) node.typeName node.head node.fields
 
 /-- A certified typed exposure into the structural nodes accepted by the shared engine.
 
@@ -242,7 +242,7 @@ end Structural
 
 public instance [ValueIdentity Nat] : StructuralExposure Nat where
   typeKey := natTypeKey
-  expose value := { typeName := "Nat", label := value.repr }
+  expose value := { typeName := "Nat", head := .literal value.repr }
   wellFormed _ := by
     simp [ExposedValue.withIdentity, StructuralEncoding.Node.WellFormed,
       StructuralEncoding.Node.FieldsWellFormed]
@@ -254,10 +254,10 @@ public instance [ValueIdentity Nat] : StructuralExposure Nat where
         cases atom : datum.expectAtom root "Nat" with
         | error error =>
             simp [StructuralEncoding.Node.representsAt, ExposedValue.withIdentity,
-              JsonDataInstance.constructorRepresents, atom] at represented
+              StructuralEncoding.Node.headRepresents, atom] at represented
         | ok found =>
             simp only [StructuralEncoding.Node.representsAt, ExposedValue.withIdentity,
-              JsonDataInstance.constructorRepresents, atom, List.all_nil, Bool.and_true,
+              StructuralEncoding.Node.headRepresents, atom, List.all_nil, Bool.and_true,
               beq_iff_eq] at represented
             simp [natRepresentsAt, atom, represented, parseNatLabel?_repr]
 
@@ -266,7 +266,7 @@ public instance [ValueIdentity Nat] : StructuralExposure Nat where
 
 public instance [ValueIdentity String] : StructuralExposure String where
   typeKey := stringTypeKey
-  expose value := { typeName := "String", label := "\"" ++ value ++ "\"" }
+  expose value := { typeName := "String", head := .literal ("\"" ++ value ++ "\"") }
   wellFormed _ := by
     simp [ExposedValue.withIdentity, StructuralEncoding.Node.WellFormed,
       StructuralEncoding.Node.FieldsWellFormed]
@@ -278,10 +278,10 @@ public instance [ValueIdentity String] : StructuralExposure String where
         cases atom : datum.expectAtom root "String" with
         | error error =>
             simp [StructuralEncoding.Node.representsAt, ExposedValue.withIdentity,
-              JsonDataInstance.constructorRepresents, atom] at represented
+              StructuralEncoding.Node.headRepresents, atom] at represented
         | ok found =>
             simpa [stringRepresentsAt, StructuralEncoding.Node.representsAt,
-              ExposedValue.withIdentity, JsonDataInstance.constructorRepresents,
+              ExposedValue.withIdentity, StructuralEncoding.Node.headRepresents,
               atom] using represented
 
 /-- Every primitive Nat survives the unchecked shared walk, for any selected identity policy. -/

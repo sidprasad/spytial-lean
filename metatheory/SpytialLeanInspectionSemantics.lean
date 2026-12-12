@@ -23,20 +23,27 @@ fields are included (`inspect_contains_recorded_structure`).
 
 ## Reification of relationalized values
 
-Suppose the source is `x :: xs`. The atom tagged `cons` tells the decoder which constructor
-to call. If the `head` edge reifies to `x` and the `tail` edge reifies to `xs`, the decoder
-returns `x :: xs`. The same argument works inside another value. Lean generates and checks
+Suppose the source is `x :: xs`. Membership in the unary relation `List_cons` tells
+the decoder which constructor to call, even if the atom displays a local name.
+If the `head` edge reifies to `x` and the `tail` edge reifies to `xs`, the decoder returns
+`x :: xs`. The same argument works inside another value. Lean generates and checks
 one such lemma per constructor, then uses those lemmas to prove reconstruction by induction.
 
 | Default rule | What the inverse reads |
 | --- | --- |
 | Natural or string literal | The decimal digits or the contents between the two outer quotes. |
-| Nullary constructor | The atom's type and constructor tag. |
-| Constructor with fields | The tag and one child per named field. The target type supplies the type parameters. Implicit data fields are children too. |
-| Structure exposed by projection | The structure name and its named projections, when they give the constructor's field schema. |
+| Nullary constructor | The atom's type and unique constructor membership. |
+| Constructor with fields | The membership and one child per named field. The target type supplies the type parameters. Implicit data fields are children too. |
+| Structure exposed by projection | The same constructor membership and fields as direct construction, when the projections give the constructor's field schema. |
 | Reused atom | Both incoming edges lead to the same reconstructed subvalue. The sharing key must preserve the full exposed structure. |
 | Filtered proof field | A decoder can reconstruct a proof from the retained data when the property is decidable. Proof irrelevance gives the original value, as in `Fin n` and `Subtype`. |
 | Finite function or predicate table | Read input columns and the result for each point, or take membership in the predicate's positive rows. An empty registered table determines the constantly false predicate when the owner is unique and enumeration is complete. |
+
+The shared builder emits a constructor membership once per fresh constructor atom.
+The graph proof shows that adding fields or visiting children preserves that membership
+and its uniqueness. A reused atom keeps its original membership. A leaf with an arbitrary
+display label supplies no constructor evidence. The decoder rejects missing, malformed
+or conflicting memberships at a constructor node. Repeating the same fact is harmless.
 
 For values with certified structural exposure and lossless sharing, the literal, constructor
 and field inverses give a theorem about every field path. If following

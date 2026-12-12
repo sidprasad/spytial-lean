@@ -1692,10 +1692,14 @@ private meta def leafLabel (e tyKey : Expr) : StateT WalkState MetaM String := d
 /-- Adapt deferred expression-field exposure to the common structural traversal. Keeping exposure
 deferred preserves proof filtering, function tabulation, and child type inspection in walk order. -/
 private meta def emitStructure (recurse : Expr → StateT WalkState MetaM String)
-    (atom : JsonAtom) (fields : List (StateT WalkState MetaM (Option (String × Expr)))) :
-    StateT WalkState MetaM Unit :=
+    (atomId type : String) (head : RelationalizerCore.Head)
+    (fields : List (StateT WalkState MetaM (Option (String × Expr))))
+    (label : String := head.label) : StateT WalkState MetaM Unit :=
+  let atom : JsonAtom := { id := atomId, type, label }
   RelationalizerCore.emitStructure
-    (fun atom => modify fun state => state.addAtom atom) atom <|
+    (fun atom => modify fun state =>
+      let graph := state.toGraph.addStructuralAtom atom head
+      { state with atoms := graph.atoms, relations := graph.relations }) atom <|
     RelationalizerCore.visitFields id
       (fun child => return ⟨← recurse child⟩)
       (fun child => return ⟨← columnSig atom.type child⟩)
@@ -1719,10 +1723,10 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
     return
   match e with
   | .lit (.natVal n) =>
-    emitStructure recurse { id := atomId, type := "Nat", label := toString n } []
+    emitStructure recurse atomId "Nat" (.literal (toString n)) []
 
   | .lit (.strVal str) =>
-    emitStructure recurse { id := atomId, type := "String", label := s!"\"{str}\"" } []
+    emitStructure recurse atomId "String" (.literal s!"\"{str}\"") []
 
   | .lam binderName _ _ _ => do
     let typeName ← sigOfType ty
@@ -1740,11 +1744,16 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
     | .const fnName _ => do
       let env ← getEnv
       if let some (.ctorInfo ci) := env.find? fnName then
+        let args := e.getAppArgs
+        -- A partial application is still a function. It has no constructor membership.
+        if args.size != ci.numParams + ci.numFields then
+          let label ← leafLabel e tyKey
+          modify fun s => s.addAtom { id := atomId, type := typeName, label }
+          return
         let ctorShortName := shortName fnName
         let binderNames := ctorDataBinderNames ci
-        let args := e.getAppArgs
         let dataArgs := args.extract ci.numParams args.size
-        emitStructure recurse { id := atomId, type := typeName, label := ctorShortName } <|
+        emitStructure recurse atomId typeName (.ctor ctorShortName fnName.toString) <|
           dataArgs.toList.zipIdx.map fun (arg, i) => do
             let isProof ← if cfg.filterProofs then isProofArg arg else pure false
             if isProof then return none
@@ -1771,11 +1780,11 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
           let label ← ppLabel e
           modify fun s => s.addAtom { id := atomId, type := typeName, label := label }
       -- Is it a structure projection?
-      else if (← typeHead? ty).any (isStructure env ·) then
-        -- Walk all structure fields
-        let tyConst := (← typeHead? ty).getD .anonymous
+      else if let some tyConst := (← typeHead? ty).filter (isStructure env) then
         let fields := getStructureFields env tyConst
-        emitStructure recurse { id := atomId, type := typeName, label := typeName } <|
+        let ctor := (← getConstInfoInduct tyConst).ctors.head!
+        emitStructure recurse atomId typeName (.ctor (shortName ctor) ctor.toString)
+          (label := typeName) <|
           fields.toList.map fun fieldName => do
             let proj ← Meta.mkProjection e fieldName
             let isProof ← if cfg.filterProofs then isProofArg proj else pure false
