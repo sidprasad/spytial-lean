@@ -22,13 +22,26 @@ type. Observations and checked facts use the full constant name or unique local
 head identity plus retained column types. Same-named fields, observations, and
 facts therefore coexist without losing tuples or changing selector spelling.
 
+The default walker emits a unary relation for each exposed constructor.
+For example, a cons cell belongs to `List_cons` (ID `lean:ctor:List.cons`).
+The name is available to selectors. The ID uses the fully qualified Lean
+declaration so two constructors with the same short name remain distinct.
+An opaque leaf contributes no membership, even if its label is `cons`.
+A structure exposed by projection contributes its actual constructor.
+
+Reification requires exactly one distinct, well-typed constructor membership
+at each constructor node. It rejects older label-only constructor data. Rebuild
+those data from Lean to reify them. Natural and string literals still use their
+labels. The expected Lean type and distinguished root are inputs to the decoder.
+The core datum gains only ordinary relations, with no extra atom properties.
+
 Reification selects the structural field ID determined by the owner's type and
 field name. A same-named observation cannot supply a missing field or corrupt an
 existing one. Custom relationalizers can pass an explicit `id` to
 `WalkState.addTuple` / `addRelation`; display names stay separate.
 
 `ReconstructionInvariance` makes that separation a theorem. `JsonDataInstance.SameStructure`
-compares atoms and the tuples selected by structural field IDs, ignoring relation
+compares atoms, constructor memberships and field tuples, ignoring relation
 names and relation-level metadata. `Structural.reify_relationalize_of_sameStructure`
 preserves the unchecked round trip for a `LosslessIdentity` value after any change
 preserving this view and the root. Its corollaries allow arbitrary relation
@@ -58,7 +71,7 @@ parameterized type, use `instance : LosslessIdentity (T ...) := by spytial_lossl
 `Structural.reify_relationalize_of_lossless` then proves
 `reify (Structural.relationalizeCandidate value) = Except.ok value` for every value.
 
-For example, `instSpytialReifyList_decodeAt.ofCtor.cons` rebuilds a cons cell from its tag
+For example, `instSpytialReifyList_decodeAt.ofCtor.cons` rebuilds a cons cell from its membership
 and the decoded head and tail. `Structural.reify_fieldPath` applies the same inverse inside
 an enclosing value. [Default rules and their inverse laws](metatheory/SpytialLeanInspectionSemantics.lean)
 

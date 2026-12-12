@@ -45,10 +45,11 @@ public theorem tree_observation_roundTrip (value : Tree) :
     reify { datum with data.relations := datum.data.relations ++ #[observation] } =
       Except.ok value := by
   apply Structural.reify_relationalize_appendRelations value
-  intro relation member type field
+  intro relation member
   simp only [List.mem_singleton] at member
   subst relation
-  intro equal
+  refine ⟨by decide_cbv, ?_⟩
+  intro type field equal
   have different := congrArg (fun id : String => id.toList.head?) equal
   simp [fieldRelationId, String.toList_append] at different
 

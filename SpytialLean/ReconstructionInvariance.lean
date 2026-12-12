@@ -8,11 +8,11 @@ namespace SpytialLean
 # Reconstruction ignores relation presentation
 
 The structural view of a datum consists of its atoms and the tuples selected by structural field
-IDs. Relation names, relation-level type metadata, and unrelated relation IDs are outside this
+and constructor IDs. Relation names, relation-level type metadata, and unrelated relation IDs are outside this
 view. The round-trip theorem therefore survives any change preserving that view and the root.
 
 The concrete operations below keep atoms fixed: they rename relations or append relations whose
-IDs cannot denote structural fields. They impose no uniqueness condition on display names.
+IDs cannot denote structural fields or constructors. They impose no uniqueness condition on display names.
 -/
 
 namespace JsonDataInstance
@@ -21,21 +21,23 @@ namespace JsonDataInstance
 tuples directly; it does not assume anything about the output of a reifier or checker. -/
 public structure SameStructure (left right : JsonDataInstance) : Prop where
   atoms : left.atoms = right.atoms
+  constructors : ∀ root, left.constructorRows root = right.constructorRows root
   fields : ∀ ownerType field, left.fieldTuples ownerType field = right.fieldTuples ownerType field
 
 namespace SameStructure
 
 public theorem refl (datum : JsonDataInstance) : datum.SameStructure datum :=
-  ⟨rfl, fun _ _ => rfl⟩
+  ⟨rfl, fun _ => rfl, fun _ _ => rfl⟩
 
 public theorem symm {left right : JsonDataInstance} (same : left.SameStructure right) :
     right.SameStructure left :=
-  ⟨same.atoms.symm, fun type field => (same.fields type field).symm⟩
+  ⟨same.atoms.symm, fun root => (same.constructors root).symm, fun type field => (same.fields type field).symm⟩
 
 public theorem trans {first second third : JsonDataInstance}
     (left : first.SameStructure second) (right : second.SameStructure third) :
     first.SameStructure third :=
-  ⟨left.atoms.trans right.atoms, fun type field =>
+  ⟨left.atoms.trans right.atoms,
+    fun root => (left.constructors root).trans (right.constructors root), fun type field =>
     (left.fields type field).trans (right.fields type field)⟩
 
 public theorem atom {left right : JsonDataInstance} (same : left.SameStructure right)
@@ -46,11 +48,13 @@ public theorem child {left right : JsonDataInstance} (same : left.SameStructure 
     (owner field : String) : left.child owner field = right.child owner field := by
   simp only [JsonDataInstance.child, same.atom, same.fields]
 
-public theorem constructorRepresents {left right : JsonDataInstance}
-    (same : left.SameStructure right) (root type label : String) (fields : Bool) :
-    left.constructorRepresents root type label fields =
-      right.constructorRepresents root type label fields := by
-  simp only [JsonDataInstance.constructorRepresents, expectAtom, same.atom]
+public theorem headRepresents {left right : JsonDataInstance}
+    (same : left.SameStructure right) (root type : String) (head : RelationalizerCore.Head)
+    (fields : Bool) :
+    StructuralEncoding.Node.headRepresents left root type head fields =
+      StructuralEncoding.Node.headRepresents right root type head fields := by
+  simp only [StructuralEncoding.Node.headRepresents, constructorRepresents, constructorAt,
+    expectAtom, same.atom, same.constructors]
 
 /-- Display names may be changed arbitrarily, including making every name identical. -/
 public theorem renameRelations (datum : JsonDataInstance) (name : JsonRelation → String) :
@@ -59,24 +63,33 @@ public theorem renameRelations (datum : JsonDataInstance) (name : JsonRelation �
         { relation with name := name relation } } := by
   constructor
   · rfl
+  · intro root
+    simp only [constructorRows, Array.toList_map, List.filter_map, List.flatMap_map]
+    rfl
   · intro type field
     simp only [fieldTuples, Array.toList_map, List.filter_map, List.flatMap_map]
     rfl
 
 /-- Additional relations cannot affect reconstruction when their IDs are outside the structural
-field namespace. Their display names, arities, metadata, and tuples are unrestricted. -/
+field and constructor namespaces. Their display names, arities, metadata, and tuples are unrestricted. -/
 public theorem appendRelations (datum : JsonDataInstance) (extra : Array JsonRelation)
-    (disjoint : ∀ relation ∈ extra.toList, ∀ type field,
-      relation.id ≠ fieldRelationId type field) :
+    (disjoint : ∀ relation ∈ extra.toList, isConstructorId relation.id = false ∧
+      ∀ type field, relation.id ≠ fieldRelationId type field) :
     datum.SameStructure { datum with relations := datum.relations ++ extra } := by
   constructor
   · rfl
+  · intro root
+    have noCtors : extra.toList.filter (fun r => isConstructorId r.id) = [] := by
+      apply List.filter_eq_nil_iff.mpr
+      intro r mem
+      simp [(disjoint r mem).1]
+    simp [constructorRows, noCtors]
   · intro type field
     have noFields : extra.toList.filter
         (fun relation => relation.id == fieldRelationId type field) = [] := by
       apply List.filter_eq_nil_iff.mpr
       intro relation member
-      simpa using disjoint relation member type field
+      simpa using (disjoint relation member).2 type field
     simp [fieldTuples, noFields]
 
 end SameStructure
@@ -84,7 +97,7 @@ end JsonDataInstance
 
 namespace StructuralEncoding.Node
 
-/-- Generic structural interpretation factors through atoms and field IDs, independently of
+/-- Generic structural interpretation factors through atoms, constructor memberships and field IDs, independently of
 relation names and all other relation records. -/
 public theorem representsAt_congr {left right : JsonDataInstance}
     (same : left.SameStructure right) (root : String) (fuel : Nat)
@@ -95,7 +108,7 @@ public theorem representsAt_congr {left right : JsonDataInstance}
   | succ fuel ih =>
       cases node with
       | value identity type label fields =>
-          simp only [representsAt, same.constructorRepresents]
+          simp only [representsAt, same.headRepresents]
           congr 1
           apply List.all_congr rfl
           intro (name, child)
@@ -150,8 +163,8 @@ display names coincide with field names. Atoms and the root remain fixed. -/
 public theorem reify_relationalize_appendRelations {alpha : Type u}
     [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
     [StructuralExposure alpha] [LosslessIdentity alpha] (value : alpha) (extra : Array JsonRelation)
-    (disjoint : ∀ relation ∈ extra.toList, ∀ type field,
-      relation.id ≠ fieldRelationId type field) :
+    (disjoint : ∀ relation ∈ extra.toList, isConstructorId relation.id = false ∧
+      ∀ type field, relation.id ≠ fieldRelationId type field) :
     let datum := relationalizeCandidate value
     reify { datum with data.relations := datum.data.relations ++ extra } = Except.ok value := by
   apply reify_relationalize_of_sameStructure value

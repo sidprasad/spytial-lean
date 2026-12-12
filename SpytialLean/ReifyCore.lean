@@ -145,41 +145,42 @@ public theorem decodeChildWith_complete
     return atom
   reifyError s!"reify: atom '{id}' has type '{atom.type}', expected '{expectedType}'"
 
-/-- Check the root atom and constructor label before checking its fields. -/
+/-- Constructor evidence consists solely of ordinary unary rows. Keep malformed
+rows for this owner so the decoder can reject them rather than guessing. -/
+@[expose] public def constructorRows (datum : JsonDataInstance) (root : String) :
+    List (String × JsonTuple) :=
+  (datum.relations.toList.filter (fun r => isConstructorId r.id)).flatMap fun r =>
+    (r.tuples.toList.filter (fun t => t.atoms[0]? == some root)).map fun t => (r.id, t)
+
+/-- Require exactly one constructor membership, ignoring repeated copies of the
+same fact. Atom labels and relation display names play no role. -/
+@[expose] public def constructorAt (datum : JsonDataInstance) (root type : String) :
+    Except ReifyError String := do
+  let _ ← datum.expectAtom root type
+  let rows := datum.constructorRows root
+  let (id, _) :: _ := rows | reifyError "reify: missing constructor membership"
+  if rows.all (fun (key, t) => key == id && t.atoms.toList == [root] && t.types.toList == [type]) then
+    return id
+  reifyError "reify: malformed or conflicting constructor membership"
+
 @[expose] public def constructorRepresents (datum : JsonDataInstance)
-    (root expectedType label : String) (fieldsRepresent : Bool) : Bool :=
-  match datum.expectAtom root expectedType with
-  | .error _ => false
-  | .ok atom => atom.label == label && fieldsRepresent
-
-/-- Changing field checks by implication preserves constructor representation. -/
-public theorem constructorRepresents_mono
-    {datum : JsonDataInstance} {root expectedType label : String}
-    {source target : Bool} (complete : source = true → target = true)
-    (represented : datum.constructorRepresents root expectedType label source = true) :
-    datum.constructorRepresents root expectedType label target = true := by
-  unfold constructorRepresents at represented ⊢
-  cases atom : datum.expectAtom root expectedType with
-  | error error => simp [atom] at represented
-  | ok value =>
-      simp only [atom, Bool.and_eq_true] at represented ⊢
-      exact ⟨represented.1, complete represented.2⟩
-
-/-- When the default walker exposes a structure by its projections it labels the owner with
-the structure name. Both tags select the same constructor and the same field relations. -/
-@[expose] public def projectedStructureRepresents (datum : JsonDataInstance)
     (root type ctor : String) (fields : Bool) : Bool :=
-  match datum.expectAtom root type with
+  match datum.constructorAt root type with
   | .error _ => false
-  | .ok atom => (atom.label == ctor || atom.label == type) && fields
+  | .ok id => id == constructorRelationId ctor && fields
 
-public theorem projectedStructureRepresents_of_constructor
-    {datum : JsonDataInstance} {root type ctor : String} {source target : Bool}
-    (complete : source = true → target = true)
+public theorem constructorRepresents_iff {d : JsonDataInstance} {root type ctor : String}
+    {fields : Bool} :
+    d.constructorRepresents root type ctor fields = true ↔
+      d.constructorAt root type = .ok (constructorRelationId ctor) ∧ fields = true := by
+  cases h : d.constructorAt root type <;> simp [constructorRepresents, h]
+
+public theorem constructorRepresents_mono
+    {datum : JsonDataInstance} {root type ctor : String}
+    {source target : Bool} (complete : source = true → target = true)
     (represented : datum.constructorRepresents root type ctor source = true) :
-    datum.projectedStructureRepresents root type ctor target = true := by
-  cases found : datum.expectAtom root type <;>
-    simp_all [constructorRepresents, projectedStructureRepresents]
+    datum.constructorRepresents root type ctor target = true :=
+  constructorRepresents_iff.mpr ((constructorRepresents_iff.mp represented).imp_right complete)
 
 end JsonDataInstance
 

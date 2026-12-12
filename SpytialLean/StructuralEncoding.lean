@@ -182,11 +182,20 @@ mutual
         name ∉ fields.map Prod.fst ∧ WellFormed child ∧ FieldsWellFormed fields
 end
 
+@[expose] public def headRepresents (datum : JsonDataInstance) (root type : String)
+    (head : Head) (fields : Bool) : Bool :=
+  match head with
+  | .ctor _ name => datum.constructorRepresents root type name fields
+  | .literal text =>
+    match datum.expectAtom root type with
+    | .error _ => false
+    | .ok atom => atom.label == text && fields
+
 @[expose] public def representsAt (datum : JsonDataInstance) (root : String) :
     Nat → Node typeKey valueKey → Bool
   | 0, _ => false
   | fuel + 1, .value _ type label fields =>
-      datum.constructorRepresents root type label <|
+      headRepresents datum root type label <|
         fields.all fun (name, child) =>
           datum.childRepresentsWith root name
             (fun childRoot _ => representsAt datum childRoot fuel child) child
@@ -206,263 +215,237 @@ def tupleOwner? (tuple : JsonTuple) : Option String := tuple.atoms[0]?
 def fieldTuple (owner child ownerType childType : String) : JsonTuple :=
   { atoms := #[owner, child], types := #[ownerType, childType] }
 
-theorem arrayPair_head (first second : String) :
-    (#[first, second] : Array String)[0]? = some first := by
-  rfl
+/-- The empty list also describes an absent structural relation. -/
+def Graph.rows (graph : Graph) (id : String) : List JsonTuple :=
+  (graph.relations[id]?.map (·.tuples.toList)).getD []
+
+theorem Graph.rows_of_get {id : String} (found : graph.relations[id]? = some rel) :
+    rows graph id = rel.tuples.toList := by simp [rows, found]
+
+theorem Graph.mem_rows {id : String} :
+    t ∈ rows graph id ↔ ∃ rel, graph.relations[id]? = some rel ∧ t ∈ rel.tuples.toList := by
+  cases h : graph.relations[id]? <;> simp [rows, h]
+
+theorem Graph.rows_addTuple {id : String} :
+    rows (graph.addTuple name types t id) key =
+      rows graph key ++ (if id = key then [t] else []) := by
+  by_cases h : id = key
+  · subst key
+    cases found : graph.relations[id]? <;>
+      simp [rows, Graph.addTuple, Std.HashMap.getD_eq_getD_getElem?, found]
+  · simp [rows, Graph.addTuple, Std.HashMap.getElem?_insert, h]
+
+def Graph.FieldFree (graph : Graph) (owner id : String) : Prop :=
+  some owner ∉ (rows graph id).map tupleOwner?
+
+def Graph.HasId (graph : Graph) (id : String) : Prop :=
+  ∃ atom, atom ∈ graph.atoms.toList ∧ atom.id = id
+
+/-- A constructor fact includes the absence of competing memberships for this owner. -/
+def Graph.Marks (graph : Graph) (root type : String) : Head → Prop
+  | .literal _ => True
+  | .ctor _ ctor => ∀ key t, isConstructorId key = true → tupleOwner? t = some root →
+      (t ∈ rows graph key ↔
+        key = constructorRelationId ctor ∧ t = { atoms := #[root], types := #[type] })
+
+/-- Adding fields or allocating another atom preserves both positive rows and
+the uniqueness of the constructor at every existing atom. -/
+structure Graph.Subgraph (smaller larger : Graph) : Prop where
+  atoms : ∀ atom, atom ∈ smaller.atoms.toList → atom ∈ larger.atoms.toList
+  tuples : ∀ id t, t ∈ rows smaller id → t ∈ rows larger id
+  marks : ∀ root type head, HasId smaller root →
+    Marks smaller root type head → Marks larger root type head
 
 structure Graph.Valid (graph : Graph) : Prop where
   atomIdsNodup : (graph.atoms.toList.map JsonAtom.id).Nodup
   atomIdsBelow : ∀ atom ∈ graph.atoms.toList,
     ∃ index, index < graph.nextId ∧ atom.id = atomId index
-  relationOwnersNodup : ∀ (name : String) (relation : RelationData),
-    graph.relations[name]? = some relation →
-      (relation.tuples.toList.map tupleOwner?).Nodup
-  relationOwnersBelow : ∀ (name : String) (relation : RelationData)
-      (owner : String),
-    graph.relations[name]? = some relation →
-      some owner ∈ relation.tuples.toList.map tupleOwner? →
-      ∃ index, index < graph.nextId ∧ owner = atomId index
-
-def Graph.allocateAtom (graph : Graph) (type label : String) : String × Graph :=
-  let (id, graph) := graph.freshId
-  (id, graph.addAtom { id, type, label })
+  relationOwnersNodup : ∀ id, ((rows graph id).map tupleOwner?).Nodup
+  relationOwnersBelow : ∀ id owner, some owner ∈ (rows graph id).map tupleOwner? →
+    ∃ index, index < graph.nextId ∧ owner = atomId index
 
 theorem Graph.Valid.empty : Valid ({} : Graph) := by
-  constructor <;> simp
-
-theorem Graph.Valid.allocateAtom (valid : Valid graph) :
-    let (id, larger) := allocateAtom graph type label
-    Valid larger ∧
-      { id, type, label } ∈ larger.atoms.toList ∧
-      (∀ atom, atom ∈ graph.atoms.toList → atom ∈ larger.atoms.toList) ∧
-      larger.nextId = graph.nextId + 1 ∧
-      larger.atoms.size = graph.atoms.size + 1 := by
-  dsimp [Graph.allocateAtom, Graph.freshId, Graph.addAtom]
-  have fresh : s!"atom_{graph.nextId}" ∉ graph.atoms.toList.map JsonAtom.id := by
-    intro member
-    rcases List.mem_map.mp member with ⟨atom, atomMem, atomIdEq⟩
-    rcases valid.atomIdsBelow atom atomMem with ⟨index, indexLt, oldId⟩
-    have : index = graph.nextId := atomId_injective (oldId.symm.trans atomIdEq)
-    omega
-  constructor
-  · refine ⟨?_, ?_, ?_, ?_⟩
-    · have appended :
-          (graph.atoms.toList.map JsonAtom.id ++ [s!"atom_{graph.nextId}"]).Nodup := by
-          rw [List.nodup_append]
-          refine ⟨valid.atomIdsNodup, by simp, ?_⟩
-          intro old oldMem new newMem
-          simp only [List.mem_singleton] at newMem
-          subst new
-          exact fun equal => fresh (by simpa [equal] using oldMem)
-      simpa [Array.toList_push, List.concat_eq_append] using appended
-    · intro atom atomMem
-      simp only [Array.toList_push, List.mem_append, List.mem_singleton] at atomMem
-      rcases atomMem with atomMem | rfl
-      · rcases valid.atomIdsBelow atom atomMem with ⟨index, indexLt, idEq⟩
-        change ∃ index, index < graph.nextId + 1 ∧ atom.id = atomId index
-        exact ⟨index, by omega, idEq⟩
-      · change ∃ index, index < graph.nextId + 1 ∧
-          s!"atom_{graph.nextId}" = atomId index
-        exact ⟨graph.nextId, by omega, rfl⟩
-    · simpa using valid.relationOwnersNodup
-    · intro name relation owner found ownerMem
-      rcases valid.relationOwnersBelow name relation owner found ownerMem with
-        ⟨index, indexLt, ownerEq⟩
-      change ∃ index, index < graph.nextId + 1 ∧ owner = atomId index
-      exact ⟨index, by omega, ownerEq⟩
-  · refine ⟨?_, ?_, rfl, by simp⟩
-    · simp [Array.toList_push]
-    intro atom atomMem
-    simp [Array.toList_push, atomMem]
-
-theorem Graph.addField_get_self (graph : Graph)
-    (name owner ownerType child childType : String) :
-    let existing := graph.relations.getD (fieldRelationId ownerType name)
-      { name, types := #[ownerType, childType], tuples := #[] }
-    (graph.addField name owner ownerType child childType).relations[
-      fieldRelationId ownerType name]? =
-      some { existing with tuples := existing.tuples.push {
-        atoms := #[owner, child], types := #[ownerType, childType] } } := by
-  simp [Graph.addField, Graph.addTuple]
-
-theorem Graph.addField_get_other (graph : Graph)
-    {other name owner ownerType child childType : String}
-    (different : fieldRelationId ownerType name ≠ other) :
-    (graph.addField name owner ownerType child childType).relations[other]? =
-      graph.relations[other]? := by
-  simp [Graph.addField, Graph.addTuple, Std.HashMap.getElem?_insert, different]
-
-def Graph.OwnerFree (graph : Graph) (owner : String) : Prop :=
-  ∀ (id : String) (relation : RelationData),
-    graph.relations[id]? = some relation →
-    some owner ∉ relation.tuples.toList.map tupleOwner?
-
-def Graph.FieldFree (graph : Graph) (owner id : String) : Prop :=
-  ∀ (relation : RelationData),
-    graph.relations[id]? = some relation →
-      some owner ∉ relation.tuples.toList.map tupleOwner?
-
-def Graph.Subgraph (smaller larger : Graph) : Prop :=
-  (∀ atom, atom ∈ smaller.atoms.toList → atom ∈ larger.atoms.toList) ∧
-  ∀ (id : String) (relation : RelationData) (tuple : JsonTuple),
-    smaller.relations[id]? = some relation → tuple ∈ relation.tuples.toList →
-      ∃ largerRelation,
-        larger.relations[id]? = some largerRelation ∧ tuple ∈ largerRelation.tuples.toList
-
-theorem Graph.FieldFree.allocateAtom (free : FieldFree graph owner name) :
-    let (_, larger) := allocateAtom graph type label
-    FieldFree larger owner name := by
-  unfold FieldFree at *
-  simpa [SpytialLean.StructuralEncoding.Graph.allocateAtom, Graph.freshId, Graph.addAtom] using free
-
-theorem Graph.Valid.allocateAtom_ownerFree (valid : Valid graph) :
-    let (owner, larger) := SpytialLean.StructuralEncoding.Graph.allocateAtom graph type label
-    OwnerFree larger owner := by
-  dsimp [SpytialLean.StructuralEncoding.Graph.allocateAtom, Graph.freshId, Graph.addAtom, OwnerFree]
-  intro name relation found ownerMem
-  rcases valid.relationOwnersBelow name relation (atomId graph.nextId) found ownerMem with
-    ⟨index, indexLt, ownerEq⟩
-  have : graph.nextId = index := atomId_injective ownerEq
-  omega
-
-theorem Graph.FieldFree.addField_of_id_ne (free : FieldFree graph protectedOwner target)
-    (different : fieldRelationId ownerType addedName ≠ target) :
-    FieldFree (graph.addField addedName owner ownerType child childType) protectedOwner target := by
-  intro relation found
-  apply free relation
-  rw [← found]
-  exact (addField_get_other graph different).symm
-
-theorem Graph.FieldFree.addField_of_owner_ne (free : FieldFree graph protectedOwner target)
-    (different : owner ≠ protectedOwner) :
-    FieldFree (graph.addField addedName owner ownerType child childType) protectedOwner target := by
-  by_cases same : fieldRelationId ownerType addedName = target
-  · subst target
-    intro relation found
-    cases oldFound : graph.relations[fieldRelationId ownerType addedName]? with
-    | none =>
-        have self := addField_get_self graph addedName owner ownerType child childType
-        rw [Std.HashMap.getD_eq_getD_getElem?, oldFound] at self
-        simp at self
-        have pairEq := Option.some.inj (found.symm.trans self)
-        subst relation
-        simp only [List.map_singleton, List.mem_singleton, tupleOwner?]
-        intro member
-        rw [arrayPair_head] at member
-        exact different (Option.some.inj member).symm
-    | some old =>
-        have self := addField_get_self graph addedName owner ownerType child childType
-        rw [Std.HashMap.getD_eq_getD_getElem?, oldFound] at self
-        simp at self
-        have pairEq := Option.some.inj (found.symm.trans self)
-        subst relation
-        have oldFree := free old oldFound
-        simp only [Array.toList_push, List.map_append, List.map_singleton,
-          List.mem_append, List.mem_singleton, tupleOwner?]
-        intro member
-        rcases member with oldMember | newMember
-        · exact oldFree oldMember
-        · rw [arrayPair_head] at newMember
-          exact different (Option.some.inj newMember).symm
-  · exact free.addField_of_id_ne same
-
-theorem Graph.Valid.addField (valid : Valid graph)
-    (fieldFree : FieldFree graph owner (fieldRelationId ownerType name))
-    (ownerMem : { id := owner, type := ownerType, label := ownerLabel } ∈ graph.atoms.toList) :
-    Valid (graph.addField name owner ownerType child childType) := by
-  have ownerBelow : ∃ index, index < graph.nextId ∧ owner = atomId index := by
-    rcases valid.atomIdsBelow _ ownerMem with ⟨index, indexLt, idEq⟩
-    exact ⟨index, indexLt, idEq⟩
-  refine ⟨valid.atomIdsNodup, valid.atomIdsBelow, ?_, ?_⟩
-  · intro other relation found
-    by_cases same : fieldRelationId ownerType name = other
-    · subst other
-      have self := addField_get_self graph name owner ownerType child childType
-      cases oldFound : graph.relations[fieldRelationId ownerType name]? with
-      | none =>
-          rw [Std.HashMap.getD_eq_getD_getElem?, oldFound] at self
-          simp at self
-          have pairEq := Option.some.inj (found.symm.trans self)
-          subst relation
-          simp [tupleOwner?]
-      | some old =>
-          rw [Std.HashMap.getD_eq_getD_getElem?, oldFound] at self
-          simp at self
-          have pairEq := Option.some.inj (found.symm.trans self)
-          subst relation
-          have oldNodup := valid.relationOwnersNodup _ old oldFound
-          have oldFree := fieldFree old oldFound
-          rw [Array.toList_push, List.map_append, List.map_singleton, List.nodup_append]
-          refine ⟨oldNodup, by simp, ?_⟩
-          intro old oldMember new newMember
-          simp only [tupleOwner?, List.mem_singleton] at newMember
-          subst new
-          exact fun equal => oldFree (by simpa [equal] using oldMember)
-    · exact valid.relationOwnersNodup other relation
-        ((addField_get_other graph same).symm.trans found)
-  · intro other relation queriedOwner found queriedOwnerMem
-    by_cases same : fieldRelationId ownerType name = other
-    · subst other
-      have self := addField_get_self graph name owner ownerType child childType
-      cases oldFound : graph.relations[fieldRelationId ownerType name]? with
-      | none =>
-          rw [Std.HashMap.getD_eq_getD_getElem?, oldFound] at self
-          simp at self
-          have pairEq := Option.some.inj (found.symm.trans self)
-          subst relation
-          simp [tupleOwner?] at queriedOwnerMem
-          subst queriedOwner
-          exact ownerBelow
-      | some old =>
-          rw [Std.HashMap.getD_eq_getD_getElem?, oldFound] at self
-          simp at self
-          have pairEq := Option.some.inj (found.symm.trans self)
-          subst relation
-          simp only [Array.toList_push, List.map_append, List.map_singleton,
-            List.mem_append, List.mem_singleton, tupleOwner?] at queriedOwnerMem
-          rcases queriedOwnerMem with oldMember | newMember
-          · exact valid.relationOwnersBelow _ old queriedOwner oldFound oldMember
-          · rw [arrayPair_head] at newMember
-            have queriedEq : queriedOwner = owner := Option.some.inj newMember
-            simpa [queriedEq, Graph.addField, Graph.addTuple] using ownerBelow
-    · exact valid.relationOwnersBelow other relation queriedOwner
-        ((addField_get_other graph same).symm.trans found) queriedOwnerMem
-
-def nodeTypeName : Node typeKey valueKey → String
-  | .value _ type _ _ => type
-
-def Graph.HasId (graph : Graph) (id : String) : Prop :=
-  ∃ atom, atom ∈ graph.atoms.toList ∧ atom.id = id
-
-theorem Graph.Subgraph.hasId {id : String} (subgraph : Subgraph smaller larger) :
-    SpytialLean.StructuralEncoding.Graph.HasId smaller id →
-      SpytialLean.StructuralEncoding.Graph.HasId larger id := by
-  rintro ⟨atom, atomMem, atomIdEq⟩
-  exact ⟨atom, subgraph.1 atom atomMem, atomIdEq⟩
+  constructor <;> simp [rows]
 
 theorem Graph.Valid.oldId_ne_fresh {id : String} (valid : Valid graph)
-    (old : SpytialLean.StructuralEncoding.Graph.HasId graph id) :
-    id ≠ atomId graph.nextId := by
+    (old : HasId graph id) : id ≠ atomId graph.nextId := by
   rintro equality
   rcases old with ⟨atom, atomMem, atomIdEq⟩
   rcases valid.atomIdsBelow atom atomMem with ⟨index, indexLt, belowEq⟩
   have : index = graph.nextId := atomId_injective (belowEq.symm.trans (atomIdEq.trans equality))
   omega
 
+theorem Graph.Valid.fresh_free (valid : Valid graph) (key : String) :
+    FieldFree graph (atomId graph.nextId) key := by
+  intro member
+  obtain ⟨index, lt, eq⟩ := valid.relationOwnersBelow key _ member
+  have := atomId_injective eq
+  omega
+
+theorem Graph.Valid.addTuple {id : String} {atom : JsonAtom} (valid : Valid graph)
+    (free : FieldFree graph atom.id id) (mem : atom ∈ graph.atoms.toList)
+    (owner : tupleOwner? t = some atom.id) :
+    Valid (graph.addTuple name types t id) := by
+  refine ⟨valid.atomIdsNodup, valid.atomIdsBelow, ?_, ?_⟩
+  · intro key
+    rw [rows_addTuple]
+    split
+    · subst key
+      simpa [List.nodup_append, valid.relationOwnersNodup, owner, FieldFree] using free
+    · simpa using valid.relationOwnersNodup key
+  · intro key queried member
+    rw [rows_addTuple, List.map_append, List.mem_append] at member
+    rcases member with old | new
+    · exact valid.relationOwnersBelow _ _ old
+    · split at new <;> simp [owner] at new
+      subst queried
+      exact valid.atomIdsBelow atom mem
+
+theorem Graph.Valid.addField (valid : Valid graph)
+    (free : FieldFree graph owner (fieldRelationId ownerType name))
+    (mem : { id := owner, type := ownerType, label := ownerLabel } ∈ graph.atoms.toList) :
+    Valid (graph.addField name owner ownerType child childType) :=
+  valid.addTuple free mem rfl
+
+theorem Graph.FieldFree.addField_of_id_ne (free : FieldFree graph protectedOwner target)
+    (different : fieldRelationId ownerType addedName ≠ target) :
+    FieldFree (graph.addField addedName owner ownerType child childType) protectedOwner target := by
+  simpa [FieldFree, Graph.addField, rows_addTuple, different] using free
+
+theorem Graph.FieldFree.addField_of_owner_ne (free : FieldFree graph protectedOwner target)
+    (different : owner ≠ protectedOwner) :
+    FieldFree (graph.addField addedName owner ownerType child childType) protectedOwner target := by
+  unfold FieldFree at *
+  rw [Graph.addField, rows_addTuple]
+  split <;> simp [free, tupleOwner?, Ne.symm different, different] at *
+
+def Graph.allocateAtom (graph : Graph) (type : String) (head : Head) : String × Graph :=
+  let (id, graph) := graph.freshId
+  (id, graph.addStructuralAtom { id, type, label := head.label } head)
+
+theorem Graph.Valid.allocateBare (valid : Valid graph) :
+    let (id, next) := graph.freshId
+    Valid (next.addAtom { id, type, label }) := by
+  dsimp [Graph.freshId, Graph.addAtom]
+  refine ⟨?_, ?_, valid.relationOwnersNodup, ?_⟩
+  · change ((graph.atoms.push _).toList.map JsonAtom.id).Nodup
+    rw [Array.toList_push, List.map_append, List.nodup_append]
+    refine ⟨valid.atomIdsNodup, by simp, ?_⟩
+    intro old oldMem new newMem
+    obtain ⟨atom, mem, eq⟩ := List.mem_map.mp oldMem
+    simp only [List.map_singleton, List.mem_singleton] at newMem
+    subst new
+    exact valid.oldId_ne_fresh ⟨atom, mem, eq⟩
+  · intro atom atomMem
+    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at atomMem
+    change ∃ index, index < graph.nextId + 1 ∧ atom.id = atomId index
+    rcases atomMem with old | rfl
+    · obtain ⟨i, lt, eq⟩ := valid.atomIdsBelow _ old
+      exact ⟨i, by omega, eq⟩
+    · exact ⟨graph.nextId, by omega, rfl⟩
+  · intro key owner mem
+    obtain ⟨i, lt, eq⟩ := valid.relationOwnersBelow key owner mem
+    exact ⟨i, Nat.lt_succ_of_lt lt, eq⟩
+
+theorem Graph.allocate_rows :
+    rows (allocateAtom graph type head).2 key = rows graph key ++
+      match head with
+      | .literal _ => []
+      | .ctor _ ctor => if constructorRelationId ctor = key then
+          [{ atoms := #[atomId graph.nextId], types := #[type] }] else [] := by
+  cases head with
+  | literal => simp [allocateAtom, Graph.addStructuralAtom, rows, Graph.addAtom, Graph.freshId]
+  | ctor => exact rows_addTuple
+
+/-- Allocation establishes the head fact and leaves all fields of the new owner free. -/
+theorem Graph.Valid.allocateAtom (valid : Valid graph) :
+    let (id, larger) := allocateAtom graph type head
+    Valid larger ∧ { id, type, label := head.label } ∈ larger.atoms.toList ∧
+      Marks larger id type head ∧ Subgraph graph larger ∧
+      larger.atoms.size = graph.atoms.size + 1 ∧
+      (∀ name, FieldFree larger id (fieldRelationId type name)) ∧
+      (∀ root key, HasId graph root → FieldFree graph root key → FieldFree larger root key) := by
+  let larger := (SpytialLean.StructuralEncoding.Graph.allocateAtom graph type head).2
+  let root := atomId graph.nextId
+  let atom : JsonAtom := { id := root, type, label := head.label }
+  have atoms : larger.atoms = graph.atoms.push atom := by cases head <;> rfl
+  have mem : atom ∈ larger.atoms.toList := by simp [atoms]
+  -- Only the fresh owner can acquire a new row.
+  have old (id key) (oldId : HasId graph id) (t : JsonTuple) (own : tupleOwner? t = some id) :
+      t ∈ rows larger key ↔ t ∈ rows graph key := by
+    unfold larger
+    rw [allocate_rows, List.mem_append]
+    refine or_iff_left_of_imp fun member => ?_
+    cases head with
+    | literal => contradiction
+    | ctor _ ctor =>
+      by_cases eq : constructorRelationId ctor = key <;> simp [eq] at member
+      subst t
+      exact False.elim (valid.oldId_ne_fresh oldId (Option.some.inj own.symm))
+  refine ⟨?_, mem, ?_, ⟨?_, ?_, ?_⟩, by change larger.atoms.size = _; simp [atoms], ?_, ?_⟩
+  · cases head with
+    | literal => exact valid.allocateBare
+    | ctor name _ =>
+      apply (valid.allocateBare (type := type) (label := name)).addTuple
+        (atom := {id := root, type, label := name})
+      · exact valid.fresh_free _
+      · simp [Graph.addAtom, root, atomId]
+      · rfl
+  · change Marks larger root type head
+    cases head with
+    | literal => trivial
+    | ctor _ ctor =>
+      intro key t _ owner
+      have absent : t ∉ rows graph key := fun member =>
+        valid.fresh_free key (List.mem_map.mpr ⟨t, member, owner⟩)
+      unfold larger
+      rw [allocate_rows]
+      by_cases eq : constructorRelationId ctor = key
+      · simp [eq, absent, root]
+      · simp [eq, Ne.symm eq, absent]
+  · intro a member
+    change a ∈ larger.atoms.toList
+    simp [atoms, member]
+  · intro key t member
+    change t ∈ rows larger key
+    unfold larger
+    rw [allocate_rows]
+    exact List.mem_append_left _ member
+  · intro id ty h oldId marked
+    cases h with
+    | literal => trivial
+    | ctor =>
+      intro key t ns owner
+      exact (old id key oldId t owner).trans (marked key t ns owner)
+  · intro name
+    change FieldFree larger (atomId graph.nextId) (fieldRelationId type name)
+    unfold larger FieldFree
+    rw [allocate_rows]
+    have free := valid.fresh_free (fieldRelationId type name)
+    cases head with
+    | literal => simpa [FieldFree] using free
+    | ctor _ ctor =>
+      have ne : constructorRelationId ctor ≠ fieldRelationId type name := by
+        intro h
+        simpa using congrArg isConstructorId h
+      simpa [ne, FieldFree] using free
+  · intro id key oldId free member
+    obtain ⟨t, mem, owner⟩ := List.mem_map.mp member
+    exact free (List.mem_map.mpr ⟨t, (old id key oldId t owner).mp mem, owner⟩)
+
+def nodeTypeName : Node typeKey valueKey → String
+  | .value _ type _ _ => type
+
+theorem Graph.Subgraph.hasId {id : String} (subgraph : Subgraph smaller larger) :
+    HasId smaller id → HasId larger id := by
+  rintro ⟨atom, atomMem, atomIdEq⟩
+  exact ⟨atom, subgraph.1 atom atomMem, atomIdEq⟩
+
 theorem Graph.addField_contains (graph : Graph)
     (name owner ownerType child childType : String) :
-    ∃ relation,
-      (graph.addField name owner ownerType child childType).relations[
-      fieldRelationId ownerType name]? =
-        some relation ∧ fieldTuple owner child ownerType childType ∈ relation.tuples.toList := by
-  let existing := graph.relations.getD (fieldRelationId ownerType name)
-    { name, types := #[ownerType, childType], tuples := #[] }
-  let newTuples := existing.tuples.push (fieldTuple owner child ownerType childType)
-  let updated := { existing with tuples := newTuples }
-  refine ⟨updated, ?_, ?_⟩
-  · simpa [updated, newTuples, existing, fieldTuple] using
-      addField_get_self graph name owner ownerType child childType
-  · simp [updated, newTuples, Array.toList_push]
+    fieldTuple owner child ownerType childType ∈
+      rows (graph.addField name owner ownerType child childType) (fieldRelationId ownerType name) := by
+  simp [Graph.addField, rows_addTuple, fieldTuple]
 
 mutual
   /- A proof-only specification for the occurrence-preserving behavior of the shared engine. -/
@@ -485,7 +468,8 @@ mutual
   inductive Graph.Encodes {typeKey : Type u} {valueKey : Type v} (graph : Graph) :
       String → Node typeKey valueKey → Prop where
     | value
-        (atomMem : { id := root, type, label } ∈ graph.atoms.toList)
+        (atomMem : { id := root, type, label := Head.label label } ∈ graph.atoms.toList)
+        (mark : Marks graph root type label)
         (fieldsEncoded : EncodesFields graph root type fields) :
         Encodes graph root (.value identity type label fields)
 
@@ -493,9 +477,8 @@ mutual
       String → String → List (String × Node typeKey valueKey) → Prop where
     | nil : EncodesFields graph root ownerType []
     | cons
-        (relationFound : graph.relations[fieldRelationId ownerType name]? = some relation)
         (tupleMem : fieldTuple root childRoot ownerType (nodeTypeName child) ∈
-          relation.tuples.toList)
+          rows graph (fieldRelationId ownerType name))
         (childEncoded : Encodes graph childRoot child)
         (fieldsEncoded : EncodesFields graph root ownerType fields) :
         EncodesFields graph root ownerType ((name, child) :: fields)
@@ -513,55 +496,81 @@ theorem Node.countFields_lt_countFields_cons (name : String) (child : Node typeK
   simp [countFields]
   omega
 
-theorem Graph.Subgraph.refl (graph : Graph) : Subgraph graph graph := by
-  exact ⟨fun _ => id, fun _ relation tuple found member =>
-    ⟨relation, found, member⟩⟩
+theorem Graph.Subgraph.refl (graph : Graph) : Subgraph graph graph :=
+  ⟨fun _ => id, fun _ _ => id, fun _ _ _ _ => id⟩
 
 theorem Graph.Subgraph.trans (first : Subgraph small middle) (second : Subgraph middle large) :
-    Subgraph small large := by
-  constructor
-  · intro atom member
-    exact second.1 atom (first.1 atom member)
-  · intro name relation tuple found member
-    rcases first.2 name relation tuple found member with
-      ⟨middleRelation, middleFound, middleMember⟩
-    exact second.2 name middleRelation tuple middleFound middleMember
-
-theorem Graph.Subgraph.allocateAtom :
-    let (_, larger) := allocateAtom graph type label
-    Subgraph graph larger := by
-  dsimp [allocateAtom, Graph.freshId, Graph.addAtom, Subgraph]
-  constructor
-  · intro atom member
-    change atom ∈ graph.atoms.toList.concat _
-    simp [List.concat_eq_append, member]
-  · intro name relation tuple found member
-    exact ⟨relation, found, member⟩
+    Subgraph small large :=
+  ⟨fun _ mem => second.atoms _ (first.atoms _ mem),
+   fun key t mem => second.tuples key t (first.tuples key t mem),
+   fun root type head old mark =>
+     second.marks root type head (first.hasId old) (first.marks root type head old mark)⟩
 
 theorem Graph.Subgraph.addField :
     Subgraph graph (graph.addField name owner ownerType child childType) := by
+  refine ⟨fun _ => id, ?_, ?_⟩
+  · intro key t mem
+    rw [Graph.addField, rows_addTuple]
+    exact List.mem_append_left _ mem
+  · intro root type head _ mark
+    cases head with
+    | literal => trivial
+    | ctor _ ctor =>
+      intro key t ns own
+      have ne : fieldRelationId ownerType name ≠ key := by
+        rintro rfl
+        simp at ns
+      simpa only [Graph.addField, rows_addTuple, if_neg ne, List.append_nil] using
+        mark key t ns own
+
+theorem Graph.mem_constructorRows {id : String} :
+    (id, t) ∈ graph.toDataInstance.constructorRows root ↔
+      isConstructorId id = true ∧ tupleOwner? t = some root ∧ t ∈ rows graph id := by
+  simp only [JsonDataInstance.constructorRows, Graph.toDataInstance, Array.toList_map,
+    Std.HashMap.toList_toArray, List.mem_flatMap, List.mem_filter, List.mem_map, mem_rows,
+    beq_iff_eq, Prod.mk.injEq, tupleOwner?]
   constructor
-  · intro atom member
-    exact member
-  · intro other relation tuple found member
-    by_cases same : fieldRelationId ownerType name = other
-    · subst other
-      let newTuple : JsonTuple := {
-        atoms := #[owner, child], types := #[ownerType, childType] }
-      have self := addField_get_self graph name owner ownerType child childType
-      rw [Std.HashMap.getD_eq_getD_getElem?, found] at self
-      refine ⟨{ relation with tuples := relation.tuples.push newTuple }, ?_, ?_⟩
-      · simpa using self
-      · simp [Array.toList_push, member]
-    · exact ⟨relation, (addField_get_other graph same).trans found, member⟩
+  · rintro ⟨_, ⟨⟨⟨key, rel⟩, found, rfl⟩, ns⟩, _, ⟨mem, own⟩, rfl, rfl⟩
+    exact ⟨ns, own, rel, Std.HashMap.mem_toList_iff_getElem?_eq_some.mp found, mem⟩
+  · rintro ⟨ns, own, rel, found, mem⟩
+    exact ⟨_, ⟨⟨(id, rel), Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩, ns⟩, t, ⟨mem, own⟩, rfl, rfl⟩
+
+theorem Graph.Marks.read (mark : Marks graph root type (.ctor short ctor))
+    (found : graph.toDataInstance.expectAtom root type = .ok atom) :
+    graph.toDataInstance.constructorAt root type = .ok (constructorRelationId ctor) := by
+  let row : JsonTuple := { atoms := #[root], types := #[type] }
+  let id := constructorRelationId ctor
+  have mem : (id, row) ∈ graph.toDataInstance.constructorRows root :=
+    mem_constructorRows.mpr ⟨isConstructorId_ctor _, rfl,
+      (mark id row (isConstructorId_ctor _) rfl).mpr ⟨rfl, rfl⟩⟩
+  have unique : ∀ p ∈ graph.toDataInstance.constructorRows root, p = (id, row) := by
+    rintro ⟨key, t⟩ member
+    obtain ⟨ns, owner, tuple⟩ := mem_constructorRows.mp member
+    obtain ⟨rfl, rfl⟩ := (mark key t ns owner).mp tuple
+    rfl
+  have all : (graph.toDataInstance.constructorRows root).all (fun (key, t) =>
+      key == id && t.atoms.toList == [root] && t.types.toList == [type]) = true := by
+    rw [List.all_eq_true]
+    intro p member
+    simp [unique p member, row]
+  cases eq : graph.toDataInstance.constructorRows root with
+  | nil => simp [eq] at mem
+  | cons p ps =>
+    have hp := unique p (by simp [eq])
+    subst p
+    rw [eq] at all
+    simp only [JsonDataInstance.constructorAt, found, eq, Bind.bind, Except.bind, all,
+      if_true, Pure.pure, Except.pure]
+    rfl
 
 mutual
 theorem Graph.Encodes.mono (subgraph : Subgraph small large) :
     Encodes small root node → Encodes large root node := by
   intro encoded
   cases encoded with
-  | value atomMem fieldsEncoded =>
-      exact .value (subgraph.1 _ atomMem) (EncodesFields.mono subgraph fieldsEncoded)
+  | value atomMem mark fieldsEncoded =>
+      exact .value (subgraph.1 _ atomMem)
+        (subgraph.marks _ _ _ ⟨_, atomMem, rfl⟩ mark) (EncodesFields.mono subgraph fieldsEncoded)
   termination_by _ => Node.count node
   decreasing_by simp_all [Node.count] <;> omega
 
@@ -570,10 +579,8 @@ theorem Graph.EncodesFields.mono (subgraph : Subgraph small large) :
   intro encoded
   cases encoded with
   | nil => exact .nil
-  | cons found tupleMem childEncoded fieldsEncoded =>
-      rcases subgraph.2 _ _ _ found tupleMem with
-        ⟨largeRelation, largeFound, largeTupleMem⟩
-      exact .cons largeFound largeTupleMem (Encodes.mono subgraph childEncoded)
+  | cons tupleMem childEncoded fieldsEncoded =>
+      exact .cons (subgraph.tuples _ _ tupleMem) (Encodes.mono subgraph childEncoded)
         (EncodesFields.mono subgraph fieldsEncoded)
   termination_by _ => Node.countFields fields
   decreasing_by
@@ -592,12 +599,12 @@ mutual
     cases node with
     | value identity type label fields =>
         cases encoded with
-        | value atomMem fieldsEncoded =>
+        | value atomMem mark fieldsEncoded =>
             cases fuel with
             | zero => simp [Node.depth] at enoughFuel
             | succ fuel =>
                 have ownerOk : graph.toDataInstance.atom root =
-                    .ok { id := root, type, label } := by
+                    .ok { id := root, type, label := label.label } := by
                   simpa [Graph.toDataInstance] using
                     atom_ok_of_mem (datum := graph.toDataInstance)
                       valid.atomIdsNodup atomMem
@@ -605,8 +612,15 @@ mutual
                   simpa [Node.depth] using enoughFuel
                 have fieldsRepresent :=
                   EncodesFields.representsAt valid atomMem fieldsEncoded fieldsEnough
-                simp_all [Node.representsAt, JsonDataInstance.constructorRepresents,
-                  JsonDataInstance.expectAtom, Bind.bind, Pure.pure, Except.bind, Except.pure]
+                have found : graph.toDataInstance.expectAtom root type =
+                    .ok { id := root, type, label := label.label } := by
+                  simp [JsonDataInstance.expectAtom, ownerOk, Bind.bind, Pure.pure, Except.bind, Except.pure]
+                cases label with
+                | literal => simp [Node.representsAt, Node.headRepresents, found, Head.label, fieldsRepresent]
+                | ctor name _ =>
+                  rw [Node.representsAt, Node.headRepresents]
+                  exact JsonDataInstance.constructorRepresents_iff.mpr
+                    ⟨Graph.Marks.read mark found, fieldsRepresent⟩
 
   theorem Graph.EncodesFields.representsAt
       {typeKey : Type u} {valueKey : Type v} {graph : Graph}
@@ -626,21 +640,22 @@ mutual
     | cons field fields =>
         rcases field with ⟨name, child⟩
         cases encoded with
-        | cons relationFound tupleMem childEncoded fieldsEncoded =>
+        | cons member childEncoded fieldsEncoded =>
+            obtain ⟨relation, relationFound, tupleMem⟩ := Graph.mem_rows.mp member
             cases child with
             | value childIdentity childType childLabel childFields =>
                 cases childEncoded with
-                | value childMem childFieldsEncoded =>
+                | value childMem childMark childFieldsEncoded =>
                     have childOk :=
                       child_ok_of_mem valid.atomIdsNodup ownerMem childMem relationFound
-                        (valid.relationOwnersNodup _ _ relationFound) tupleMem
+                        (by rw [← Graph.rows_of_get relationFound]; exact valid.relationOwnersNodup _) tupleMem
                     have childEnough : Node.depth
                         (.value childIdentity childType childLabel childFields) ≤ fuel := by
                       simpa [Node.depthFields] using Nat.le_trans (Nat.le_max_left _ _) enoughFuel
                     have tailEnough : Node.depthFields fields ≤ fuel := by
                       exact Nat.le_trans (Nat.le_max_right _ _) enoughFuel
                     have childRepresents := Encodes.representsAt valid
-                      (.value childMem childFieldsEncoded) childEnough
+                      (.value childMem childMark childFieldsEncoded) childEnough
                     have fieldsRepresent :=
                       EncodesFields.representsAt valid ownerMem fieldsEncoded tailEnough
                     simp_all [JsonDataInstance.childRepresentsWith]
@@ -666,35 +681,23 @@ mutual
         generalize allocation :
           SpytialLean.StructuralEncoding.Graph.allocateAtom graph type label = allocated
         rcases allocated with ⟨root, afterAtom⟩
-        have allocationFacts := valid.allocateAtom (type := type) (label := label)
+        have allocationFacts := valid.allocateAtom (type := type) (head := label)
         rw [allocation] at allocationFacts
         rcases allocationFacts with
-          ⟨afterAtomValid, rootMem, oldAtoms, nextIdEq, atomSizeEq⟩
-        have allocationSubgraph : Subgraph graph afterAtom := by
-          have proof := Graph.Subgraph.allocateAtom (graph := graph)
-            (type := type) (label := label)
-          rw [allocation] at proof
-          exact proof
-        have rootOwnerFree : OwnerFree afterAtom root := by
-          have proof := valid.allocateAtom_ownerFree (type := type) (label := label)
-          rw [allocation] at proof
-          exact proof
+          ⟨afterAtomValid, rootMem, mark, allocationSubgraph, atomSizeEq, free, preserve⟩
         have fieldsFree : ∀ name ∈ fields.map Prod.fst,
-            FieldFree afterAtom root (fieldRelationId type name) := by
-          intro name nameMem
-          exact rootOwnerFree (fieldRelationId type name)
+            FieldFree afterAtom root (fieldRelationId type name) := fun name _ => free name
         have fieldsFacts :=
           Graph.addFreshFields_correct afterAtomValid rootMem wellFormed fieldsFree
         rcases fieldsFacts with
           ⟨afterValid, fieldsSubgraph, fieldsEncoded, fieldsSize, fieldsPreserve⟩
         refine ⟨afterValid, allocationSubgraph.trans fieldsSubgraph, ?_, ?_, ?_⟩
-        · exact .value (fieldsSubgraph.1 _ rootMem) fieldsEncoded
+        · exact .value (fieldsSubgraph.1 _ rootMem)
+            (fieldsSubgraph.marks _ _ _ ⟨_, rootMem, rfl⟩ mark) fieldsEncoded
         · simp only [Node.atomCount]
           omega
         · intro oldOwner name oldHasId oldFree
-          have oldFreeAfterAtom := Graph.FieldFree.allocateAtom oldFree
-            (type := type) (label := label)
-          rw [allocation] at oldFreeAfterAtom
+          have oldFreeAfterAtom := preserve oldOwner name oldHasId oldFree
           have oldHasAfterAtom := allocationSubgraph.hasId oldHasId
           have rootEq : root = atomId graph.nextId := by
             have equality := congrArg Prod.fst allocation
@@ -774,16 +777,14 @@ mutual
           childSubgraph.trans (fieldSubgraph.trans remainingSubgraph)
         have edge := Graph.addField_contains afterChild fieldName owner ownerType childRoot
           (nodeTypeName child)
-        rcases edge with ⟨edgeRelation, edgeFound, edgeMem⟩
-        rcases remainingSubgraph.2 _ edgeRelation _ edgeFound edgeMem with
-          ⟨afterRelation, afterFound, afterMem⟩
+        have afterMem := remainingSubgraph.tuples _ _ edge
         have childEncodedAfter : Encodes
             (SpytialLean.StructuralEncoding.Graph.addFreshFields
               afterField owner ownerType fields) childRoot child :=
           childEncoded.mono (fieldSubgraph.trans remainingSubgraph)
         simp only [SpytialLean.StructuralEncoding.Graph.addFreshFields, childRun]
         refine ⟨afterValid, totalSubgraph,
-          .cons afterFound afterMem childEncodedAfter remainingEncoded, ?_, ?_⟩
+          .cons afterMem childEncodedAfter remainingEncoded, ?_, ?_⟩
         · simp only [Node.atomCountFields]
           change (SpytialLean.StructuralEncoding.Graph.addFreshFields
               afterField owner ownerType fields).atoms.size =
@@ -820,12 +821,12 @@ mutual
         simp only [Node.asWritten, Engine.addNode, Engine.intern, Engine.find?,
           Graph.freshId, Engine.register,
           SpytialLean.StructuralEncoding.Graph.addFreshNode,
-          SpytialLean.StructuralEncoding.Graph.allocateAtom, Graph.addAtom]
+          SpytialLean.StructuralEncoding.Graph.allocateAtom]
         exact congrArg (fun result => (s!"atom_{engine.graph.nextId}", result))
           (Engine.addFields_asWritten
             { engine with
-              graph := (engine.graph.freshId.2).addAtom {
-                id := s!"atom_{engine.graph.nextId}", type, label } }
+              graph := (engine.graph.freshId.2).addStructuralAtom {
+                id := s!"atom_{engine.graph.nextId}", type, label := label.label } label }
             s!"atom_{engine.graph.nextId}" type fields)
 
   theorem Engine.addFields_asWritten [BEq typeKey] [Hashable typeKey]

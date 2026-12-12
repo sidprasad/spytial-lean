@@ -60,6 +60,10 @@ public meta def elabStoredSpec : CommandElab := fun
     | none => throwError "no spec attached to '{n}'"
   | _ => throwUnsupportedSyntax
 
+/-- info: {"constraints": [{"hideAtom": {"selector": "SBDD_ff"}}]} -/
+#guard_msgs in
+#spytial.spec sExample with [hideAtom SBDD_ff]
+
 /-! ## Golden lowering — the full BDD-shaped op battery -/
 
 /--
@@ -279,7 +283,7 @@ info: {"directives":
 #spytial.spec sDAG with [.., edgeStyle short (lineStyle "red")]
 
 -- Without the splice the introduced name is out of scope.
-/-- error: unknown relation 'short'; vocabulary of 'SDAG': SDAG, hi, lo, scrutinee -/
+/-- error: unknown relation 'short'; vocabulary of 'SDAG': SDAG, SDAG_node, SDAG_tip, hi, lo, scrutinee -/
 #guard_msgs in
 #spytial.spec sDAG with [edgeStyle short (lineStyle "red")]
 
@@ -388,7 +392,7 @@ info: {"directives":
 #guard_msgs in
 #spytial.spec sExample with [orientation lof below]
 
-/-- error: type 'STree' cannot occur in values of 'SBDD'; vocabulary of 'SBDD': SBDD, String, hi, lo, scrutinee, v -/
+/-- error: type 'STree' cannot occur in values of 'SBDD'; vocabulary of 'SBDD': SBDD, SBDD_ff, SBDD_node, SBDD_tt, String, hi, lo, scrutinee, v -/
 #guard_msgs in
 #spytial.spec sExample with [hideAtom STree]
 
@@ -596,7 +600,7 @@ info: {"constraints":
   hideAtom {x : SBDD | some lo}
 ]
 
-/-- error: unknown name 'bogus'; vocabulary of 'SBDD': SBDD, String, hi, lo, scrutinee, v -/
+/-- error: unknown name 'bogus'; vocabulary of 'SBDD': SBDD, SBDD_ff, SBDD_node, SBDD_tt, String, hi, lo, scrutinee, v -/
 #guard_msgs in
 #spytial.spec sExample with [hideAtom {x : SBDD | some bogus}]
 
@@ -670,7 +674,7 @@ public structure SPoly (State Label : Type) where
 
 public def sPoly : SPoly SQ Bool := { tr := fun q _ => q }
 
-/-- error: unknown name 'bogus'; vocabulary of 'SDA': Bool, SDA, SQ, scrutinee, tr -/
+/-- error: unknown name 'bogus'; vocabulary of 'SDA': Bool, Bool_false, Bool_true, SDA, SDA_mk, SQ, SQ_q0, SQ_q1, SQ_q2, scrutinee, tr -/
 #guard_msgs in
 #spytial.spec sDA with [hideAtom bogus]
 
@@ -755,7 +759,7 @@ info: {"constraints":
 #spytial.spec sProc with [orientation handler below]
 
 /--
-warning: unknown name 'bogus'; vocabulary of 'SProc': SProc, handler, scrutinee — the vocabulary of 'SProc' is open (a custom relationalizer, type parameter, or function field makes it unpredictable), so the name passes through unchecked
+warning: unknown name 'bogus'; vocabulary of 'SProc': SProc, SProc_mk, handler, scrutinee — the vocabulary of 'SProc' is open (a custom relationalizer, type parameter, or function field makes it unpredictable), so the name passes through unchecked
 ---
 info: {"constraints": [{"hideAtom": {"selector": "bogus"}}]}
 -/
@@ -924,7 +928,7 @@ info: {"constraints":
 #guard_msgs in
 #spytial.spec sExample with [hideAtom (lo.SBDD.SBDD)]
 
-/-- error: unknown name 'nope'; vocabulary of 'SBDD': SBDD, String, hi, lo, scrutinee, v -/
+/-- error: unknown name 'nope'; vocabulary of 'SBDD': SBDD, SBDD_ff, SBDD_node, SBDD_tt, String, hi, lo, scrutinee, v -/
 #guard_msgs in
 #spytial.spec sExample with [hideAtom (lo.nope)]
 

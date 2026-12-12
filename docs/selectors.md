@@ -125,6 +125,7 @@ construct upstream falls outside it.
 
 | Form | Meaning |
 |------|---------|
+| `List_cons`, `List_nil` | unary relations selecting known constructors |
 | `left`, `app_0` | a field relation (arity 2: parent → child) |
 | `RBNode`, `String` | a type sig (arity 1: all atoms of that type) |
 | `a[b, …]` | box join (`a[b] ≡ b.a`), kept as written |
@@ -153,14 +154,20 @@ ids), the `sum x : A | ie` aggregation quantifier, and the int comparisons.
 Integer positions accept exactly these forms; tuple positions reject them.
 Counting selectors like `#{x : T | φ} = 2` and `@num:(x.key) < 5` work.
 
+**Constructor membership.** The default walker names a constructor relation
+`Type_constructor` using the short names of the datatype and constructor.
+For example, `List_cons.head` selects the heads of known cons cells. Given
+`h : xs = 7 :: ys`, the atom labeled `xs` belongs to `List_cons`. If nothing
+else is known about `ys`, its atom belongs to neither `List_cons` nor `List_nil`.
+Consequently `List - List_cons` can include unknowns. Use `List_nil` to select
+known empty lists. As with fields, a selector unions relations of the same name.
+
 **Label comparisons** accept nullary constructors (`@:x = nil`), string
 literals, another projection (`@:vr = @:(y.v)`), or, opposite a `@bool:`
 projection, the boolean literals `true`/`false`. Numeric labels go through
-`@num:`. A comparison is exact equality against the label the relationalizer
-gave the atom, and each literal form lowers to the spelling that makes that
-equality hold for the value written: `@:x = nil` matches the atoms built by
-the `nil` constructor, and `@str:(x.v) = "abc"` the `String` atom holding
-`abc`. (A string literal carrying a character SGQ cannot spell — a control
+`@num:`. The comparison `@:x = nil` checks the label text, so it can match
+a local named `nil`. The comparison `@str:(x.v) = "abc"` matches a `String`
+atom holding `abc`. (A string literal carrying a character SGQ cannot spell — a control
 character — is a compile error.) `ni` and its negations lower verbatim
 (`a ni b`, `a !ni b`); the engine owns their semantics.
 
@@ -229,7 +236,7 @@ contract, and limitations.
 ## What gets checked
 
 The elaborator computes the target type's **data vocabulary**: the reachable
-closure of type sigs, field-relation names, and nullary-constructor labels
+closure of type sigs, field names, constructor predicates and constructor labels
 that the relationalizer can emit. It checks every identifier and every
 operator's operand width against this vocabulary; the widths are the
 manifest's `accepts` — the column counts each op position takes — measured

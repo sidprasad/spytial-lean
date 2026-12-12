@@ -72,3 +72,26 @@ test('existing Lean payloads with relation ID equal to name still query normally
   evaluator.initialize({ sourceData: instance });
   assert.deepEqual(evaluator.evaluate('value').selectedTuplesAll(), [['cell', 'one']]);
 });
+
+test('constructor predicates survive transport independently of atom labels', () => {
+  const data = {
+    atoms: [
+      { id: 'xs', type: 'List', label: 'xs' },
+      { id: 'ys', type: 'List', label: 'nil' },
+    ],
+    relations: [
+      { id: 'lean:ctor:List.cons', name: 'List_cons', types: ['List'],
+        tuples: [{ atoms: ['xs'], types: ['List'] }] },
+      { id: 'lean:field:List:tail', name: 'tail', types: ['List', 'List'],
+        tuples: [{ atoms: ['xs', 'ys'], types: ['List', 'List'] }] },
+    ],
+  };
+  const instance = new JSONDataInstance(withLeanScalarTypes(data));
+  const evaluator = new SGraphQueryEvaluator();
+  evaluator.initialize({ sourceData: instance });
+  assert.deepEqual(evaluator.evaluate('List_cons').selectedAtoms(), ['xs']);
+  assert.deepEqual(evaluator.evaluate('List_cons.tail').selectedAtoms(), ['ys']);
+  assert.deepEqual(evaluator.evaluate('List_nil').selectedAtoms(), []);
+  const received = new JSONDataInstance(JSON.stringify(instance.reify()));
+  assert.deepEqual(received.getRelations(), data.relations);
+});
