@@ -8,8 +8,11 @@ namespace SpytialLean.StructuralEncoding
 open RelationalizerCore
 
 /-!
-Structural sharing is safe when each reusable key denotes one constructor/field tree. This
-condition concerns the input and its identity policy, not the output datum or the decoder.
+# Correctness of relationalization with sharing
+
+`walk_coherent_represents` proves that reusing an atom preserves the representation of every
+occurrence. Equal keys must denote the same literal or constructor with the same field structure.
+This condition concerns only the input and its identity policy.
 The proof below follows the actual `Engine.addNode`/`addFields` computation, including keys
 registered before their fields have been visited.
 -/
@@ -536,7 +539,7 @@ public theorem walk_sharing_represents [BEq T] [Hashable T] [BEq V] [Hashable V]
   simp only [List.length_nil, Nat.sub_zero] at depth
   exact Nat.le_trans depth (Nat.le_succ _)
 
-/-- Pairwise equality-reflection of reuse keys suffices for reconstruction after sharing. -/
+/-- Relationalization preserves the exposed structure when equal keys denote equal structures. -/
 public theorem walk_coherent_represents [BEq T] [Hashable T] [BEq V] [Hashable V]
     [LawfulBEq T] [LawfulBEq V] (node : Node T V)
     (wellFormed : Node.WellFormed node) (coherent : Node.Coherent node) :

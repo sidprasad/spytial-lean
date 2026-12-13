@@ -8,7 +8,7 @@ public import SpytialLeanInspectionSemantics.Inspection
 public import SpytialLeanInspectionSemantics.Correctness
 
 /-!
-# Soundness of inspection and reification of values
+# Soundness of partial inspection and reconstruction of values
 
 ## Soundness under partial inspection
 
@@ -21,52 +21,102 @@ For example, inspecting `h : xs = 7 :: tail` can expose the tuple `head(xs, 7)`.
 skips `h` can omit that true tuple. Once the plan records the cons cell, both its head and tail
 fields are included (`inspect_contains_recorded_structure`).
 
-## Reification of relationalized values
+## Reconstruction of literal and inductive values
 
-Suppose the source is `x :: xs`. Membership in the unary relation `List_cons` tells
-the decoder which constructor to call, even if the atom displays a local name.
-If the `head` edge reifies to `x` and the `tail` edge reifies to `xs`, the decoder returns
-`x :: xs`. The same argument works inside another value. Lean generates and checks
-one such lemma per constructor, then uses those lemmas to prove reconstruction by induction.
+For a value `v : α`, let `R(v)` be `Structural.relationalizeCandidate v`. It returns
+a datum `D` and a root atom `a`. Write `D, a ⊨ v : α` for `StructurallyRepresents ⟨a, D⟩ v`.
+This judgment checks the structure of `v` against the datum independently of `reify`.
+The caller supplies the root and expected Lean type. Atom IDs serve as references.
 
-| Default rule | What the inverse reads |
+### Which values?
+
+* The two [literal](https://lean-lang.org/doc/api/Lean/Expr.html#Lean.Literal) rules
+  cover every `Nat` and `String` value.
+* The constructor rule covers supported [inductive types](https://lean-lang.org/doc/reference/latest/The-Type-System/Inductive-Types/),
+  including structures. Spytial supplies instances for `Bool`, `PUnit`, `Int`, `Option`,
+  `Prod`, `Sum` and `List` over supported types. For example, `-3 : Int` uses
+  `Int.negSucc` applied to the natural literal `2`.
+* `deriving SpytialReify` supports first-order, non-indexed inductive data types with
+  type parameters and direct recursion at unchanged parameters. Each constructor must
+  have distinct field relations. Its data fields may be implicit and must themselves
+  have structural support. A structure is the one-constructor case.
+* `Fin n` and `Subtype p` have dedicated instances. For `Subtype p` the underlying
+  type must be supported and `p` must be decidable. The expected type supplies `n` or
+  `p`. Reification checks the retained `val` and rebuilds the proof. Proof irrelevance
+  gives equality with the original value.
+
+For example, `List (List Nat)` composes two supported instances. A recursively defined
+`Tree` with a field of type `List Tree` requires nested recursion. Automatic derivation
+excludes that case, mutual recursion, indexed families, value parameters, fields depending
+on earlier fields, and proof-, type- or function-valued fields.
+
+### Correctness of relationalization
+
+If `R(v) = ⟨a, D⟩` and sharing is lossless, then `D, a ⊨ v : α`.
+[`Structural.relationalizeCandidate_represents`](../SpytialLean/LosslessIdentity.lean)
+establishes this for every value of the type. The sharing condition concerns only the
+source. Occurrences with the same reuse key must expose the same literal or the same
+constructor with recursively matching fields. Preserving each occurrence separately
+also suffices (`Structural.relationalizeAsWritten_represents`).
+
+| Source value | What relationalization preserves at `a` |
 | --- | --- |
-| Natural or string literal | The decimal digits or the contents between the two outer quotes. |
-| Nullary constructor | The atom's type and unique constructor membership. |
-| Constructor with fields | The membership and one child per named field. The target type supplies the type parameters. Implicit data fields are children too. |
-| Structure exposed by projection | The same constructor membership and fields as direct construction, when the projections give the constructor's field schema. |
-| Reused atom | Both incoming edges lead to the same reconstructed subvalue. The sharing key must preserve the full exposed structure. |
-| Filtered proof field | A decoder can reconstruct a proof from the retained data when the property is decidable. Proof irrelevance gives the original value, as in `Fin n` and `Subtype`. |
-| Finite function or predicate table | Read input columns and the result for each point, or take membership in the predicate's positive rows. An empty registered table determines the constantly false predicate when the owner is unique and enumeration is complete. |
+| Natural or string literal | A typed atom labeled with decimal digits or the string between outer quotes. |
+| Nullary constructor, e.g. `List.nil` | The atom belongs to exactly the corresponding unary constructor relation. |
+| `x :: xs` | `List_cons(a)` and unique `head(a, b)` and `tail(a, c)` targets, with `b` representing `x` and `c` representing `xs`. |
+| Structure | The constructor membership and one target per data field. Projection gives the same representation when it exposes that field schema. |
 
-The shared builder emits a constructor membership once per fresh constructor atom.
-The graph proof shows that adding fields or visiting children preserves that membership
-and its uniqueness. A reused atom keeps its original membership. A leaf with an arbitrary
-display label supplies no constructor evidence. The decoder rejects missing, malformed
-or conflicting memberships at a constructor node. Repeating the same fact is harmless.
+As relationalization visits children and adds fields, earlier constructor memberships
+remain unique. Reusing an atom preserves the representation at both occurrences.
 
-For values with certified structural exposure and lossless sharing, the literal, constructor
-and field inverses give a theorem about every field path. If following
-the names in `path` in the source `v` selects `w`, following them in the rooted build and
-reifying returns `w`. The empty path recovers all of `v`. Consequently two distinct values of
-the same certified type have distinct rooted encodings. The hypothesis on identity concerns the
-source's reuse keys. [Field-path and injectivity proofs](../SpytialLean/StructuralReconstruction.lean)
+### Completeness of reification
+
+If `D, a ⊨ v : α` then `reify (α := α) ⟨a, D⟩ = .ok v`.
+[`reify_of_structurallyRepresents`](../SpytialLean/ReifyCore.lean) applies to any
+datum satisfying the judgment. For `x :: xs`, the unique membership selects `List.cons`.
+The element type's completeness theorem recovers `x`. The induction hypothesis for
+the shorter decoding depth recovers `xs`. The generated lemma
+`instSpytialReifyList_decodeAt.ofCtor.cons` combines them. A display label alone
+cannot establish membership.
+
+### Reconstruction theorem
+
+Composing these results gives `reify (R(v)) = .ok v` under lossless sharing
+(`Structural.reify_relationalize_of_lossless`). For example, this proof covers every
+list of records, including repeated entries.
 
 ```lean
 import SpytialLean
 open SpytialLean
 
-local instance : LosslessIdentity (List Nat) := by spytial_lossless
-example (xs : List Nat) : reify (Structural.relationalizeCandidate xs) = .ok xs :=
-  Structural.reify_relationalize_of_lossless xs
+structure Entry where
+  name : String
+  count : Nat
+  deriving SpytialIdentity, SpytialReify
+
+local instance : LosslessIdentity (List Entry) := by spytial_lossless
+
+example (xs : List Entry) : reify (Structural.relationalizeCandidate xs) = .ok xs :=
+  reify_of_structurallyRepresents (Structural.relationalizeCandidate_represents xs)
 ```
 
-For tables, `reifyFunction_writeTable` and `reifyPredicate_writeTable` recover the function
-after the graph write used by the expression walker. The hypotheses require a complete
-domain enumeration, correctly decoded columns, and a fresh table for the owner. An empty
-extension needs a unique possible owner because the datum registers each field per type.
-Deciding which points hold and reducing function applications take place in Lean's expression
-adapter. A single observed function result determines only that point. [Table inverse laws](../SpytialLean/TableReification.lean)
+[`Structural.reify_fieldPath`](../SpytialLean/StructuralReconstruction.lean) recovers
+any subvalue selected by a path of field names. The empty path recovers the entire
+value. Consequently, distinct values of the same certified type have distinct rooted data.
+
+## Limits of the claim
+
+The theorem concerns typed values. An expression of a supported type can still be
+opaque to inspection. `#spytial` and `relationalize%` use the proved computation when
+the closed expression agrees with the typed exposure and a sharing certificate is
+available. The option `spytial.certifyReification` checks the exact datum emitted for a
+closed expression, including when inspection uses the expression adapter.
+
+Finite function and predicate tables have [separate inverse laws](../SpytialLean/TableReification.lean).
+`reifyFunction_writeTable` and `reifyPredicate_writeTable` require a complete enumeration,
+correctly decoded columns and a fresh table for the owner. An empty predicate table
+determines the constantly false predicate when its owner is unique. A single observed
+application determines only that point.
 
 A hole, a stuck match's scrutinees, an opaque leaf, or a projected-away data field can leave
 several values possible. For a concrete counterexample, the default walk emits the same rooted

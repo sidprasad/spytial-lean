@@ -231,13 +231,11 @@ not a complete encoding of Lean types. The root is an atom ID carried alongside 
 relational instance; atom-array order has no semantic role. `reify` reconstructs constructor fields
 by following the existing relationalizer's relations and does not recover a stored copy of `x`.
 
-Automatic deriving supports regular first-order, non-indexed inductive types (structures included)
-over supported primitives. Explicit, implicit, strict-implicit, and instance-implicit data fields
-are reconstructed; their computed field-relation names must be pairwise distinct within each
-constructor. Datatype parameters require `SpytialReify` and `StructuralReification` instances.
-The supplied foundations are `Nat` and `String`, with derived instances for `Bool`, `PUnit`, `Int`,
-`Option`, `Prod`, `Sum`, and `List`. Dependent/indexed families, mutual, nested, or non-regular
-recursion, and proof-, type-, or function-valued fields are outside this derivation fragment.
+The literal rules cover `Nat` and `String`. The constructor rule handles `Bool`, `PUnit`, `Int`,
+`Option`, `Prod`, `Sum` and `List`. Automatic derivation supports first-order, non-indexed
+inductive data types, including structures, with type parameters and direct regular recursion.
+Data fields, including implicit fields, need structural instances and distinct relation names
+within each constructor. `Fin n` and decidable subtypes have dedicated proof-field instances.
 
 The scoped capability is lossless import under a lossless identity policy: if a datum reconstructs
 `x`, applying any pure value inspector to that result reproduces its output on `x`. For example,
@@ -266,10 +264,8 @@ public abbrev StructurallyRepresents { α : Type u } [SpytialReify α] [Structur
     (datum : RootedJsonDataInstance) (value : α) : Prop :=
   structurallyRepresents datum value = true
 
-/-- Universal structural reconstruction theorem.
-
-This theorem is independent of `MetaM`: once a concrete datum is shown to structurally represent
-`value`, the pure reifier reconstructs `value` under Lean equality. -/
+/-- Completeness of reification. If the rooted datum represents `value` at the expected
+type, reification recovers `value`. The datum can come from any source. -/
 public theorem reify_of_structurallyRepresents
     { α : Type u } [SpytialReify α] [StructuralReification α]
     {datum : RootedJsonDataInstance} {value : α} (h : StructurallyRepresents datum value) :

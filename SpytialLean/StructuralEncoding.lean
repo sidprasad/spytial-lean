@@ -10,17 +10,15 @@ namespace SpytialLean.StructuralEncoding
 open SpytialLean.RelationalizerCore
 
 /-!
-# Generic occurrence-preserving relationalization theorem
+# Correctness of relationalization without sharing
 
-This module proves that the existing `RelationalizerCore.Engine` represents every well-formed
-structural node when identity is set to `asWritten`. The small `Graph.addFreshNode` traversal below
-is a proof specification, not a second graph builder: `Engine.addNode_asWritten` proves that the
-production engine computes exactly that traversal, and the exported theorem is stated directly
-about `RelationalizerCore.walk`.
+`walk_asWritten_represents` proves that each occurrence in a well-formed value retains its
+literal or unique constructor membership and its named fields. The proof tracks fresh atom IDs,
+unique field targets and preservation of earlier tuples as the datum grows. It also shows
+that the final atom count bounds the recursion depth needed to read the value.
 
-The proof accounts for generated atom IDs, atom and relation lookup, unique field ownership,
-relation accumulation, recursion fuel, and preservation of earlier graph entries. The public API is
-the node interpretation, its well-formedness condition, identity erasure, and the final theorem.
+`Graph.addFreshNode` specifies the recursive case. `Engine.addNode_asWritten` connects that
+specification to the implementation, so the theorem applies directly to `RelationalizerCore.walk`.
 -/
 
 theorem filter_key_eq_singleton {α β : Type} [BEq β] [LawfulBEq β]

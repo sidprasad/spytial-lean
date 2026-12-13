@@ -612,27 +612,33 @@ private meta def mkExposureInstance (plan : Plan) (decoderNames : DecoderNames)
     structuralComplete $datum:ident $root:ident $fuel:ident $value:ident $represented:ident :=
       $structuralCompleteProof:term)
 
+-- Only generated exposures use every parameter as a structural type key. The sharing
+-- proof also calls mkPlan for fully instantiated types with hand-written exposures.
+private meta def checkDerivingType (plan : Plan) : TermElabM Unit :=
+  forallTelescopeReducing plan.indVal.type fun params result => do
+    if result.isProp then
+      unsupported plan.declName m!"reification requires a data type in `Type`, found a proposition"
+    for param in params do
+      let sort ← whnf (← inferType param)
+      unless sort.isSort && !sort.isProp do
+        unsupported plan.declName m!"parameters must range over `Type`, found {param} : {sort}"
+
 /-- Derive structural reconstruction for an algebraic datatype.
 
-The handler generates a graph decoder and one local inverse lemma per constructor. Its
-completeness proof applies those lemmas to the independently checked graph. The typed
-exposure supplies the constructor and field structure to the shared walker.
+The handler generates a decoder, a representation predicate and a local inverse lemma per
+constructor. The completeness proof applies the inverse lemmas by induction. The typed exposure
+relates the constructor and fields used by relationalization to the representation predicate.
 
-The supported declarations are regular, first-order, non-indexed inductive types and structures.
-Explicit, implicit, strict-implicit, and instance-implicit data fields are reconstructed from their
-relations. The field-relation names computed by the expression adapter must be pairwise distinct
-within each constructor.
+The handler supports first-order, non-indexed inductive data types, including structures.
+Parameters must be types. Direct recursion must preserve all parameters. Explicit, implicit,
+strict-implicit and instance-implicit data fields need distinct relation names within a
+constructor. The generated code uses the same constructor membership and field relations
+as the default expression adapter, including when projection exposes those same fields.
 
-The generated decoder and typed exposure use exactly the constructor predicates and field-relation
-names emitted by the expression adapter's default constructor handling. Type parameters require
-`SpytialReify` and `StructuralReification` instances, and direct regular recursion is bounded by the
-datum's atom count. For a structure with the same field schema, the decoder also accepts the
-structure name used by the projection rule.
-
-Relation-name-colliding fields, dependent/indexed families, mutual and nested
-recursion, and proof-, type-, or function-valued fields are rejected with a diagnostic. A type with
-a custom relationalizer must provide a matching manual `SpytialReify` instance instead of deriving
-this one. -/
+Each type argument needs a decoder and structural instances. The decoder bounds recursion by
+the datum's atom count. Mutual or nested recursion, dependent fields and proof-, type- or
+function-valued fields require separate support. A custom relationalizer must supply a decoder
+matching its own relations. -/
 public meta def mkSpytialReifyHandler (declNames : Array Name) : CommandElabM Bool := do
   unless declNames.size > 0 do return false
   let env ← getEnv
@@ -640,6 +646,7 @@ public meta def mkSpytialReifyHandler (declNames : Array Name) : CommandElabM Bo
   for declName in declNames do
     withoutExposeFromCtors declName do
       let plan ← liftTermElabM <| mkPlan declName
+      liftTermElabM <| checkDerivingType plan
       let decoderNames ← liftTermElabM <| mkNames plan
       let exposureNames ← liftTermElabM <| mkExposureNames plan
       elabCommand (← liftTermElabM <| mkDecoder plan decoderNames)
