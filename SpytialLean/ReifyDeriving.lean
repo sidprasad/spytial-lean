@@ -62,29 +62,37 @@ public meta def derivedRepresentsName? (environment : Environment) (typeName : N
 private meta def unsupported (declName : Name) (message : MessageData) : TermElabM α :=
   throwError "cannot derive `SpytialReify` for `{.ofConstName declName}`: {message}"
 
+/-- In a schema there is no field value to constrain the universe of a type such as `PUnit`. -/
+private meta def fieldConst (explicitLevels : Bool) (name : Name) (levels : List Level)
+    (args : Array Term) : TermElabM Term := do
+  let id := mkCIdent name
+  if !explicitLevels || levels.isEmpty then return ← `(@$id:ident $args:term*)
+  let us : Array Syntax.Level := levels.toArray.map (fun l => quote l)
+  `(@$id:ident.{$us,*} $args:term*)
+
 /-- Render a first-order field type in generated decoder code. Only datatype parameters may occur
 free; dependencies on earlier constructor fields require dependent reconstruction. -/
-private meta partial def renderFieldType (declName : Name)
+private meta partial def renderFieldType (explicitLevels : Bool) (declName : Name)
     (params : Array (FVarId × Ident)) : Expr → TermElabM Term
   | .fvar id =>
     match params.findSome? (fun (param, name) => if param == id then some name else none) with
     | some name => pure name
     | none => unsupported declName m!"a constructor field depends on an earlier field"
-  | .const name _ => `(@$(mkCIdent name):ident)
+  | .const name levels => fieldConst explicitLevels name levels #[]
   | .lit (.natVal value) => pure (quote value)
   | .lit (.strVal value) => pure (quote value)
   | expression@(.app ..) => do
-    let arguments ← expression.getAppArgs.mapM (renderFieldType declName params)
+    let arguments ← expression.getAppArgs.mapM (renderFieldType explicitLevels declName params)
     match expression.getAppFn with
-    | .const name _ => `(@$(mkCIdent name):ident $arguments:term*)
+    | .const name levels => fieldConst explicitLevels name levels arguments
     | .fvar id =>
-      let function ← renderFieldType declName params (.fvar id)
+      let function ← renderFieldType explicitLevels declName params (.fvar id)
       `($function $arguments:term*)
     | function => unsupported declName m!"unsupported field type head{indentExpr function}"
-  | .mdata _ expression => renderFieldType declName params expression
+  | .mdata _ expression => renderFieldType explicitLevels declName params expression
   | expression => unsupported declName m!"unsupported field type{indentExpr expression}"
 
-public meta def mkPlan (declName : Name) : TermElabM Plan := do
+public meta def mkPlan (declName : Name) (explicitLevels := false) : TermElabM Plan := do
   let indVal ← getConstInfoInduct declName
   unless indVal.all.length == 1 do
     unsupported declName m!"mutually recursive decoders are not yet supported"
@@ -131,7 +139,7 @@ public meta def mkPlan (declName : Name) : TermElabM Plan := do
             m!"constructor `{shortName constructor}` maps more than one field to \
               relation `{relation}`"
         fields := fields.push {
-          type := ← renderFieldType declName params type
+          type := ← renderFieldType explicitLevels declName params type
           relation
           recursive
         }
@@ -675,7 +683,13 @@ open TSyntax.Compat in
 private meta def mkFirstOrder (plan : Plan) (expose : Name) : TermElabM (TSyntax `command) := do
   let mut binders ← mkExposureBinders plan
   binders := binders ++ (← mkInstImplicitBinders ``FirstOrder plan.indVal plan.argNames)
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  -- Bind the levels referenced by field schemas in the instance head. For nullary
+  -- constructors keep Lean's inference, which specializes e.g. PUnit : Sort u to Type.
+  let indApp ← if plan.ctors.all (·.fields.isEmpty) then
+      mkInductiveApp plan.indVal plan.argNames
+    else
+      fieldConst true plan.declName (plan.indVal.levelParams.map mkLevelParam)
+        (plan.argNames.map fun n => mkIdent n)
   let value := mkIdent (← mkFreshUserName `value)
   let exposeArg ← mkSimpArg (mkIdentFrom (← getRef) expose)
   let mut constructors : Array Term := #[]
@@ -721,7 +735,7 @@ private meta def mkFirstOrderHandler (names : Array Name) : CommandElabM Bool :=
     let some expose := (derivedExposureExt.getState (← getEnv)).find? name
       | throwError "derive SpytialReify for {name} before FirstOrder"
     withoutExposeFromCtors name do
-      let plan ← liftTermElabM <| mkPlan name
+      let plan ← liftTermElabM <| mkPlan name (explicitLevels := true)
       elabCommand (← liftTermElabM <| mkFirstOrder plan expose)
   return true
 

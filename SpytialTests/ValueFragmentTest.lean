@@ -11,6 +11,18 @@ public structure Entry where
   count : Nat
   deriving SpytialIdentity, SpytialReify, FirstOrder, LosslessIdentity
 
+-- A schema must keep the declared universe even when there is no value to infer it from.
+private structure Tagged (α : Type u) where
+  mark : PUnit.{u+1}
+  payload : α
+  deriving SpytialReify, FirstOrder
+
+private structure Marker where
+  mark : PUnit
+  deriving SpytialReify, FirstOrder
+
+example : FirstOrder (Tagged Marker) := inferInstance
+
 public inductive Tree (α : Type u) where
   | empty
   | branch (left : Tree α) (item : α) (right : Tree α)
