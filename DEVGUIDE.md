@@ -56,33 +56,45 @@ theorems. Whole-value commands keep the structural computation path.
 
 ## Structural reconstruction
 
-Reconstruction is described by capabilities and their laws:
+The [value rules](SpytialLean/ValueFragment.lean) cover `Nat`, `String` and
+finite constructor applications, including structures. A field has an already
+described type or is a direct recursive occurrence at unchanged parameters.
+`ValueFragment.accepts_iff` characterizes membership independently of any
+decoder. The [reconstruction proof](metatheory/SpytialLeanInspectionSemantics.lean)
+proceeds by induction on these rules.
+
+`Bool`, `PUnit`, `Int`, `Option`, `Prod`, `Sum` and `List` use the constructor
+rule. `Fin n` and decidable subtypes have separate instances that rebuild
+a proof from the retained data.
 
 | Capability | Guarantee |
 | --- | --- |
 | `SpytialReify α` | A decoder for values of `α`. |
 | `StructuralReification α` | An independent structural checker whose success implies decoding. |
 | `StructuralExposure α` | A typed exposure into the shared walker, with proofs connecting it to that checker. |
+| `FirstOrder α` | One declaration for `α` and a typing derivation for every value exposed at that type. |
 | `LosslessIdentity α` | The selected sharing policy preserves the full structure of every value of `α`. |
 
 `deriving SpytialReify` supplies the first three together for supported datatypes.
-`deriving LosslessIdentity` proves the sharing law for a concrete type; for a
-parameterized type, use `instance : LosslessIdentity (T ...) := by spytial_lossless`.
-`Structural.reify_relationalize_of_lossless` then proves
-`reify (Structural.relationalizeCandidate value) = Except.ok value` for every value.
+Add `FirstOrder` after `SpytialReify` to prove membership in the fragment,
+as in [the list and tree examples](SpytialTests/ValueFragmentTest.lean).
+Use `deriving LosslessIdentity` to prove the sharing law for a concrete type.
+For a parameterized type, instantiate it first, as in
+`instance : LosslessIdentity (List Nat) := by spytial_lossless`.
 
-For example, `instSpytialReifyList_decodeAt.ofCtor.cons` rebuilds a cons cell from its membership
-and the decoded head and tail. `Structural.reify_fieldPath` applies the same inverse inside
-an enclosing value. [Default rules and their inverse laws](metatheory/SpytialLeanInspectionSemantics.lean)
+`Structural.relationalizeCandidate_represents` proves that relationalization
+preserves the literal or constructor and its fields. Applying
+`reify_of_structurallyRepresents` gives `Structural.reify_relationalize_of_lossless`,
+which recovers every value of the certified type. `Structural.reify_fieldPath`
+also recovers a subvalue inside an enclosing value.
 
-Automatic deriving supports regular first-order, non-indexed inductive types and
-structures, including explicit, implicit, strict-implicit, and instance-implicit
-data fields. Hidden fields are decoded from their relations and passed explicitly
-to the constructor; an available default instance cannot replace a stored field.
-The current handler requires distinct field-relation names within a constructor
-and does not yet derive dependent/indexed families, mutual or nested recursion,
-or proof-, type-, or function-valued fields. These are deriving limitations;
-additional types can supply matching instances and proofs directly.
+Automatic derivation accepts first-order, non-indexed inductive data types
+with type parameters. Recursive fields must use the same type and parameters
+directly. Each constructor needs distinct field-relation names. Explicit,
+implicit, strict-implicit and instance-implicit data fields all come from
+relations, so a default instance cannot replace a stored field. Mutual or
+nested recursion, value parameters, dependent fields and proof-, type- or
+function-valued fields require separate instances and proofs.
 
 The default expression walker can tabulate finite functions and predicates. Both root
 decoders take the expected function signature and a reader for the input columns.
@@ -90,7 +102,6 @@ decoders take the expected function signature and a reader for the input columns
 equality on results to reject conflicting rows. `SpytialReify.ofPredicateTable` reads the
 positive rows. An empty table is recoverable when the field relation exists and the owner
 is the only atom of its type. The corresponding field decoders accept an owner and field name.
-`Fin n` and decidable subtypes support structural reconstruction inside derived values.
 
 ## Prerequisites
 

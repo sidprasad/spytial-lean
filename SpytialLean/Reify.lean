@@ -73,7 +73,7 @@ public meta instance : ToExpr RootedJsonDataInstance where
     (toExpr datum.root) (toExpr datum.data)
 
 /-- Prove reconstruction of this exact output of the production walk by establishing
-`StructurallyRepresents datum value` and applying the universal reconstruction theorem. Checking the
+`StructurallyRepresents datum value` and applying completeness of reification. Checking the
 structural relation avoids imposing an irrelevant ordering on the datum's relation array.
 
 This certifies a successful invocation, not universal correctness or termination of the `MetaM`

@@ -169,7 +169,8 @@ end TypeCollision
     throwError "lossy identity fixture unexpectedly preserved structure"
   for name in #[``pair_roundTrip, ``tree_roundTrip, ``list_roundTrip, ``lists_roundTrip,
       ``mixed_roundTrip, ``unshared_roundTrip, ``tree_sameName_roundTrip,
-      ``tree_observation_roundTrip, ``Structural.reify_relationalize_of_lossless,
+      ``tree_observation_roundTrip, ``Structural.relationalizeCandidate_represents,
+      ``Structural.reify_relationalize_of_lossless,
       ``Structural.reify_relationalize_of_sameStructure] do
     let axioms ← Lean.collectAxioms name
     unless axioms.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
