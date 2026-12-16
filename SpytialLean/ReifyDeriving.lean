@@ -62,37 +62,37 @@ public meta def derivedRepresentsName? (environment : Environment) (typeName : N
 private meta def unsupported (declName : Name) (message : MessageData) : TermElabM α :=
   throwError "cannot derive `SpytialReify` for `{.ofConstName declName}`: {message}"
 
-/-- In a schema there is no field value to constrain the universe of a type such as `PUnit`. -/
-private meta def fieldConst (explicitLevels : Bool) (name : Name) (levels : List Level)
+/-- Preserve the field's levels when no value is present to constrain them (e.g. `PUnit`). -/
+private meta def fieldConst (name : Name) (levels : List Level)
     (args : Array Term) : TermElabM Term := do
   let id := mkCIdent name
-  if !explicitLevels || levels.isEmpty then return ← `(@$id:ident $args:term*)
+  if levels.isEmpty then return ← `(@$id:ident $args:term*)
   let us : Array Syntax.Level := levels.toArray.map (fun l => quote l)
   `(@$id:ident.{$us,*} $args:term*)
 
 /-- Render a first-order field type in generated decoder code. Only datatype parameters may occur
 free; dependencies on earlier constructor fields require dependent reconstruction. -/
-private meta partial def renderFieldType (explicitLevels : Bool) (declName : Name)
+private meta partial def renderFieldType (declName : Name)
     (params : Array (FVarId × Ident)) : Expr → TermElabM Term
   | .fvar id =>
     match params.findSome? (fun (param, name) => if param == id then some name else none) with
     | some name => pure name
     | none => unsupported declName m!"a constructor field depends on an earlier field"
-  | .const name levels => fieldConst explicitLevels name levels #[]
+  | .const name levels => fieldConst name levels #[]
   | .lit (.natVal value) => pure (quote value)
   | .lit (.strVal value) => pure (quote value)
   | expression@(.app ..) => do
-    let arguments ← expression.getAppArgs.mapM (renderFieldType explicitLevels declName params)
+    let arguments ← expression.getAppArgs.mapM (renderFieldType declName params)
     match expression.getAppFn with
-    | .const name levels => fieldConst explicitLevels name levels arguments
+    | .const name levels => fieldConst name levels arguments
     | .fvar id =>
-      let function ← renderFieldType explicitLevels declName params (.fvar id)
+      let function ← renderFieldType declName params (.fvar id)
       `($function $arguments:term*)
     | function => unsupported declName m!"unsupported field type head{indentExpr function}"
-  | .mdata _ expression => renderFieldType explicitLevels declName params expression
+  | .mdata _ expression => renderFieldType declName params expression
   | expression => unsupported declName m!"unsupported field type{indentExpr expression}"
 
-public meta def mkPlan (declName : Name) (explicitLevels := false) : TermElabM Plan := do
+public meta def mkPlan (declName : Name) : TermElabM Plan := do
   let indVal ← getConstInfoInduct declName
   unless indVal.all.length == 1 do
     unsupported declName m!"mutually recursive decoders are not yet supported"
@@ -139,7 +139,7 @@ public meta def mkPlan (declName : Name) (explicitLevels := false) : TermElabM P
             m!"constructor `{shortName constructor}` maps more than one field to \
               relation `{relation}`"
         fields := fields.push {
-          type := ← renderFieldType explicitLevels declName params type
+          type := ← renderFieldType declName params type
           relation
           recursive
         }
@@ -150,6 +150,15 @@ public meta def mkPlan (declName : Name) (explicitLevels := false) : TermElabM P
       fields
     }
   return { declName, indVal, argNames, ctors }
+
+-- Match the levels used by the fields. For an enumeration let Lean specialize its
+-- universe to a data type, as it does for PUnit : Sort u.
+private meta def Plan.inductiveApp (plan : Plan) : TermElabM Term := do
+  if plan.ctors.all (·.fields.isEmpty) then
+    mkInductiveApp plan.indVal plan.argNames
+  else
+    fieldConst plan.declName (plan.indVal.levelParams.map mkLevelParam)
+      (plan.argNames.map fun n => mkIdent n)
 
 private meta def mkNames (plan : Plan) : TermElabM DecoderNames := do
   let reifyInstance ← mkInstName ``SpytialReify plan.declName
@@ -211,7 +220,7 @@ private meta def mkCtorBody (names : DecoderNames) (constructor : CtorPlan)
 open TSyntax.Compat in
 private meta def mkDecoder (plan : Plan) (names : DecoderNames) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkBinders plan
   let datum := mkIdent (← mkFreshUserName `datum)
   let root := mkIdent (← mkFreshUserName `root)
@@ -275,7 +284,7 @@ private meta def mkCtorRepresentation (names : DecoderNames) (plan : Plan)
 open TSyntax.Compat in
 private meta def mkRepresentsAt (plan : Plan) (names : DecoderNames) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkBinders plan true
   let datum := mkIdent (← mkFreshUserName `datum)
   let root := mkIdent (← mkFreshUserName `root)
@@ -312,15 +321,21 @@ private abbrev SimpArg := TSyntax
 private meta def mkSimpArg (term : Term) : TermElabM SimpArg :=
   `(Lean.Parser.Tactic.simpLemma| $term:term)
 
-private meta def ctorInverseName (names : DecoderNames) (constructor : CtorPlan) : Name :=
-  (names.reifyAt.str "ofCtor").str (shortName constructor.name)
+-- Lean names each induction case relative to the inductive declaration. Keep every
+-- component so that `a.mk`, `b.mk` and `«a.mk»` remain distinct.
+private meta def CtorPlan.caseName (ctor : CtorPlan) : TermElabM Name := do
+  let info ← getConstInfoCtor ctor.name
+  return (privateToUserName ctor.name).replacePrefix (privateToUserName info.induct) .anonymous
+
+private meta def ctorInverseName (names : DecoderNames) (caseName : Name) : Name :=
+  names.reifyAt.str "ofCtor" ++ caseName
 
 open TSyntax.Compat in
 /-- One inverse rule per constructor. Its premises are local to the emitted atom and its fields,
 so it also applies to a constructor embedded in a larger datum. -/
 private meta def mkCtorInverse (plan : Plan) (names : DecoderNames) (constructor : CtorPlan) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkBinders plan
   let datum := mkIdent (← mkFreshUserName `datum)
   let root := mkIdent (← mkFreshUserName `root)
@@ -341,7 +356,7 @@ private meta def mkCtorInverse (plan : Plan) (names : DecoderNames) (constructor
     rewrites := rewrites.push (← mkSimpArg decoded)
   let value ← mkCtorApp constructor fields
   let id := constructorRelationId constructor.name.toString
-  `(theorem $(mkIdent (ctorInverseName names constructor)):ident $binders:bracketedBinder*
+  `(theorem $(mkIdent (ctorInverseName names (← constructor.caseName))):ident $binders:bracketedBinder*
         {$datum:ident : JsonDataInstance} {$root:ident : String}
         ($fuel:ident : Nat)
         ($found:ident : JsonDataInstance.constructorAt $datum:ident $root:ident
@@ -380,10 +395,10 @@ private meta def mkCtorCompleteAlt (names : DecoderNames)
     decodedFields := decodedFields.push (← `(SpytialLean.JsonDataInstance.decodeChildWith_complete
       $complete:term $fieldEvidence:term))
 
-  let caseName := mkIdent constructor.name.getString!.toName
+  let caseName := mkIdent (← constructor.caseName)
   let currentNamespace ← getCurrNamespace
   let representsAt := mkIdentFrom (← getRef) (currentNamespace ++ names.representsAt)
-  let inverse := mkIdentFrom (← getRef) (currentNamespace ++ ctorInverseName names constructor)
+  let inverse := mkIdentFrom (← getRef) (currentNamespace ++ ctorInverseName names caseName.getId)
   let representsAtArg ← mkSimpArg representsAt
   `(Lean.Parser.Tactic.inductionAlt| | @$caseName:ident $fields:ident* =>
       simp only [$representsAtArg, SpytialLean.JsonDataInstance.constructorRepresents_iff,
@@ -393,7 +408,7 @@ private meta def mkCtorCompleteAlt (names : DecoderNames)
 open TSyntax.Compat in
 private meta def mkComplete (plan : Plan) (names : DecoderNames) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkBinders plan true
   let datum := mkIdent (← mkFreshUserName `datum)
   let root := mkIdent (← mkFreshUserName `root)
@@ -435,7 +450,7 @@ private meta def mkComplete (plan : Plan) (names : DecoderNames) :
 open TSyntax.Compat in
 private meta def mkInstance (plan : Plan) (names : DecoderNames) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkBinders plan
   let instanceName ← mkInstName ``SpytialReify plan.declName
   `(instance $(mkIdent instanceName):ident $binders:bracketedBinder* :
@@ -445,7 +460,7 @@ private meta def mkInstance (plan : Plan) (names : DecoderNames) :
 open TSyntax.Compat in
 private meta def mkStructuralInstance (plan : Plan) (names : DecoderNames) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkBinders plan true
   `(instance $(mkIdent names.structuralInstance):ident $binders:bracketedBinder* :
       SpytialLean.StructuralReification $indApp where
@@ -470,7 +485,7 @@ private meta def mkExposureBinders (plan : Plan) :
       ``StructuralExposure] do
     for binder in ← mkInstImplicitBinders className plan.indVal plan.argNames do
       binders := binders.push binder
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   binders := binders.push (← `(bracketedBinderF| [ValueIdentity $indApp]))
   return binders
 
@@ -511,7 +526,7 @@ private meta def mkExposureCtorAlternative (plan : Plan) (names : ExposureNames)
 open TSyntax.Compat in
 private meta def mkExposure (plan : Plan) (names : ExposureNames) :
     TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkExposureBinders plan
   let value := mkIdent (← mkFreshUserName `value)
   let alternatives ← plan.ctors.mapM (mkExposureCtorAlternative plan names)
@@ -578,7 +593,7 @@ private meta def mkExposureCompleteAlt
     fields := fields.push (mkIdent (← mkFreshUserName `field))
   let fieldsComplete ←
     mkExposedFieldsComplete constructor fields datum fuel inductionHypothesis
-  let caseName := mkIdent constructor.name.getString!.toName
+  let caseName := mkIdent (← constructor.caseName)
   `(Lean.Parser.Tactic.inductionAlt| | @$caseName:ident $fields:ident* =>
     simp only [$exposeArg, $representsArg, ExposedValue.withIdentity,
       StructuralEncoding.Node.representsAt, StructuralEncoding.Node.headRepresents,
@@ -589,7 +604,7 @@ private meta def mkExposureCompleteAlt
 open TSyntax.Compat in
 private meta def mkExposureInstance (plan : Plan) (decoderNames : DecoderNames)
     (names : ExposureNames) : TermElabM (TSyntax `command) := do
-  let indApp ← mkInductiveApp plan.indVal plan.argNames
+  let indApp ← plan.inductiveApp
   let binders ← mkExposureBinders plan
   let value := mkIdent (← mkFreshUserName `value)
   let datum := mkIdent (← mkFreshUserName `datum)
@@ -638,6 +653,14 @@ private meta def checkDerivingType (plan : Plan) : TermElabM Unit :=
       unless sort.isSort && !sort.isProp do
         unsupported plan.declName m!"parameters must range over `Type`, found {param} : {sort}"
 
+-- Explicit levels in the inductive declaration need not be in the surrounding scope.
+private meta def withPlan (name : Name) (k : Plan → CommandElabM Unit) : CommandElabM Unit :=
+  withoutExposeFromCtors name do
+    let plan ← liftTermElabM <| mkPlan name
+    let levels := plan.indVal.levelParams
+    Command.withScope (fun s => {s with levelNames := (levels ++ s.levelNames).eraseDups}) do
+      k plan
+
 /-- Derive structural reconstruction for an algebraic datatype.
 
 The handler generates a decoder, a representation predicate and a local inverse lemma per
@@ -659,8 +682,7 @@ public meta def mkSpytialReifyHandler (declNames : Array Name) : CommandElabM Bo
   let env ← getEnv
   unless declNames.all fun name => (env.find? name) matches some (.inductInfo _) do return false
   for declName in declNames do
-    withoutExposeFromCtors declName do
-      let plan ← liftTermElabM <| mkPlan declName
+    withPlan declName fun plan => do
       liftTermElabM <| checkDerivingType plan
       let decoderNames ← liftTermElabM <| mkNames plan
       let exposureNames ← liftTermElabM <| mkExposureNames plan
@@ -683,13 +705,7 @@ open TSyntax.Compat in
 private meta def mkFirstOrder (plan : Plan) (expose : Name) : TermElabM (TSyntax `command) := do
   let mut binders ← mkExposureBinders plan
   binders := binders ++ (← mkInstImplicitBinders ``FirstOrder plan.indVal plan.argNames)
-  -- Bind the levels referenced by field schemas in the instance head. For nullary
-  -- constructors keep Lean's inference, which specializes e.g. PUnit : Sort u to Type.
-  let indApp ← if plan.ctors.all (·.fields.isEmpty) then
-      mkInductiveApp plan.indVal plan.argNames
-    else
-      fieldConst true plan.declName (plan.indVal.levelParams.map mkLevelParam)
-        (plan.argNames.map fun n => mkIdent n)
+  let indApp ← plan.inductiveApp
   let value := mkIdent (← mkFreshUserName `value)
   let exposeArg ← mkSimpArg (mkIdentFrom (← getRef) expose)
   let mut constructors : Array Term := #[]
@@ -717,7 +733,7 @@ private meta def mkFirstOrder (plan : Plan) (expose : Name) : TermElabM (TSyntax
     let mut args ← `(Exists.intro _ ValueFragment.Arguments.nil)
     for proof in proofs.reverse do
       args ← `(ValueFragment.typedCons (by simp) $proof $args)
-    let caseName := mkIdent ctor.name.getString!.toName
+    let caseName := mkIdent (← ctor.caseName)
     alts := alts.push (← `(Lean.Parser.Tactic.inductionAlt|
       | @$caseName:ident $variables:ident* $hypotheses:ident* =>
         simp only [StructuralExposure.nodeOf, StructuralExposure.expose, $exposeArg,
@@ -734,8 +750,7 @@ private meta def mkFirstOrderHandler (names : Array Name) : CommandElabM Bool :=
   for name in names do
     let some expose := (derivedExposureExt.getState (← getEnv)).find? name
       | throwError "derive SpytialReify for {name} before FirstOrder"
-    withoutExposeFromCtors name do
-      let plan ← liftTermElabM <| mkPlan name (explicitLevels := true)
+    withPlan name fun plan => do
       elabCommand (← liftTermElabM <| mkFirstOrder plan expose)
   return true
 

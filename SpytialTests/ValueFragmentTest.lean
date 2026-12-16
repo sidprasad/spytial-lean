@@ -12,16 +12,34 @@ public structure Entry where
   deriving SpytialIdentity, SpytialReify, FirstOrder, LosslessIdentity
 
 -- A schema must keep the declared universe even when there is no value to infer it from.
-private structure Tagged (α : Type u) where
+public structure Tagged (α : Type u) where
   mark : PUnit.{u+1}
   payload : α
   deriving SpytialReify, FirstOrder
 
-private structure Marker where
+public structure Marker where
   mark : PUnit
   deriving SpytialReify, FirstOrder
 
 example : FirstOrder (Tagged Marker) := inferInstance
+
+-- Scoped constructor names can share a final component, even with identical fields.
+public inductive Scoped where
+  | a.mk (x : Nat)
+  | b.mk (x : Nat)
+  | «escaped.mk» (x : Nat)
+  deriving SpytialReify, FirstOrder
+
+set_option autoImplicit false in
+public inductive Trivalent.{u} (α : Type u) where
+  | tip (value : α)
+  | tri (l m r : Trivalent α)
+  deriving SpytialReify, FirstOrder
+
+local instance : LosslessIdentity (Trivalent Scoped) := by spytial_lossless
+
+example (t : Trivalent Scoped) : reify (Structural.relationalizeCandidate t) = .ok t :=
+  FirstOrder.reconstruction t (LosslessIdentity.coherent t)
 
 public inductive Tree (α : Type u) where
   | empty
