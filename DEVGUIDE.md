@@ -56,20 +56,28 @@ theorems. Whole-value commands keep the structural computation path.
 
 ## Structural reconstruction
 
-The [reconstruction theorem](metatheory/SpytialLeanInspectionSemantics.lean)
-covers literal values (`Nat` and `String`) and supported inductive values,
-including structures. `Bool`, `PUnit`, `Int`, `Option`, `Prod`, `Sum` and `List`
-use the constructor rule. `Fin n` and decidable subtypes have dedicated
-instances that rebuild a proof from the retained data.
+The [value rules](SpytialLean/ValueFragment.lean) cover `Nat`, `String` and
+finite constructor applications, including structures. A field has an already
+described type or is a direct recursive occurrence at unchanged parameters.
+`ValueFragment.accepts_iff` characterizes membership independently of any
+decoder. The [reconstruction proof](metatheory/SpytialLeanInspectionSemantics.lean)
+proceeds by induction on these rules.
+
+`Bool`, `PUnit`, `Int`, `Option`, `Prod`, `Sum` and `List` use the constructor
+rule. `Fin n` and decidable subtypes have separate instances that rebuild
+a proof from the retained data.
 
 | Capability | Guarantee |
 | --- | --- |
 | `SpytialReify α` | A decoder for values of `α`. |
 | `StructuralReification α` | An independent structural checker whose success implies decoding. |
 | `StructuralExposure α` | A typed exposure into the shared walker, with proofs connecting it to that checker. |
+| `FirstOrder α` | One declaration for `α` and a typing derivation for every value exposed at that type. |
 | `LosslessIdentity α` | The selected sharing policy preserves the full structure of every value of `α`. |
 
 `deriving SpytialReify` supplies the first three together for supported datatypes.
+Add `FirstOrder` after `SpytialReify` to prove membership in the fragment,
+as in [the list and tree examples](SpytialTests/ValueFragmentTest.lean).
 Use `deriving LosslessIdentity` to prove the sharing law for a concrete type.
 For a parameterized type, instantiate it first, as in
 `instance : LosslessIdentity (List Nat) := by spytial_lossless`.

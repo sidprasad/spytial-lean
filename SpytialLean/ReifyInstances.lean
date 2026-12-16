@@ -1,14 +1,14 @@
 module
 
 public import SpytialLean.ReifyCore
-public import SpytialLean.StructuralExposure
+public import SpytialLean.ValueFragment
 public meta import SpytialLean.ReifyDeriving
 
 namespace SpytialLean
 
 /- These instances decode the constructor and field schema emitted by the existing relationalizer. -/
-deriving instance SpytialReify for Bool, PUnit, Int
-deriving instance SpytialReify for Option, Prod, Sum, List
+deriving instance SpytialReify, FirstOrder for Bool, PUnit, Int
+deriving instance SpytialReify, FirstOrder for Option, Prod, Sum, List
 
 /-- Invert a constructor with a data field and a filtered proof about that field. Deciding the
 property produces the proof needed to call the constructor. Lean proof irrelevance gives the
