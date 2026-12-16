@@ -23,6 +23,27 @@ public theorem fieldRelationId_injective (ownerType : String) :
   intro left right equality
   exact (String.append_right_inj _).mp equality
 
+/-- Constructor predicates have their own relation namespace. The selector uses the
+short datatype and constructor names, just as fields use their binder names. -/
+@[expose] public def constructorRelationName (type ctor : String) : String := type ++ "_" ++ ctor
+
+/-- Use the declaration's qualified name, even when two predicates share a selector. -/
+@[expose] public def constructorRelationId (qualifiedName : String) : String :=
+  "lean:ctor:" ++ qualifiedName
+
+@[expose] public def isConstructorId (id : String) : Bool :=
+  "lean:ctor:".toList.isPrefixOf id.toList
+
+@[simp] public theorem isConstructorId_ctor (ctor : String) :
+    isConstructorId (constructorRelationId ctor) = true := by
+  simp only [isConstructorId, constructorRelationId, String.toList_append]
+  rfl
+
+@[simp] public theorem isConstructorId_field (type name : String) :
+    isConstructorId (fieldRelationId type name) = false := by
+  simp only [isConstructorId, fieldRelationId, String.toList_append]
+  rfl
+
 /-- A single atom in the relational data instance consumed by Spytial. -/
 public structure JsonAtom where
   id : String

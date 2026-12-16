@@ -128,7 +128,8 @@ public structure Bundle where
   let hole ← mkFreshExprMVar (some treeNat)
   let di ← relationalize (mkApp3 (mkConst ``Tree.node) (mkConst ``Nat) leaf1 hole)
   assertEq "partial.labels" (di.atoms.map (·.label)) #["node", "leaf", "1", "?"]
-  assertEq "partial.rels"   ((di.relations.map (·.name)).qsort (· < ·)) #["left", "right", "value"]
+  assertEq "partial.rels"   ((di.relations.map (·.name)).qsort (· < ·))
+    #["Tree_leaf", "Tree_node", "left", "right", "value"]
   -- the *same* hole twice is one atom: filling it fills both slots
   let di ← relationalize (mkApp3 (mkConst ``Tree.node) (mkConst ``Nat) hole hole)
   assertEq "shared-hole.labels" (di.atoms.map (·.label)) #["node", "?"]

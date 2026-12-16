@@ -226,7 +226,11 @@ def dependentMeasure {α : Type u} {β : α → Type v} (_ : ObservationBox α �
    dependent implicit parameters and universe levels are inferred from that value. -/
 /--
 info: {"relations":
- [{"types": ["ObservationBox", "Nat"],
+ [{"types": ["ObservationBox"],
+   "tuples": [{"types": ["ObservationBox"], "atoms": ["atom_0"]}],
+   "name": "ObservationBox_mk",
+   "id": "lean:ctor:ObservationBox.mk"},
+  {"types": ["ObservationBox", "Nat"],
    "tuples":
    [{"types": ["ObservationBox", "Nat"], "atoms": ["atom_0", "atom_1"]}],
    "name": "dependentMeasure",
@@ -381,7 +385,11 @@ example (x n : Nat) (h : x < n) : True := by
 set_option linter.unusedVariables false in
 /--
 info: {"relations":
- [{"types": ["List", "List"],
+ [{"types": ["List"],
+   "tuples": [{"types": ["List"], "atoms": ["atom_4"]}],
+   "name": "List_nil",
+   "id": "lean:ctor:List.nil"},
+  {"types": ["List", "List"],
    "tuples": [{"types": ["List", "List"], "atoms": ["atom_1", "atom_2"]}],
    "name": "=",
    "id": "lean:head:[\"const\",\"Eq\",\"List\",\"List\"]"},
@@ -396,7 +404,13 @@ info: {"relations":
    [{"types": ["List", "Nat"], "atoms": ["atom_2", "atom_0"]},
     {"types": ["List", "Nat"], "atoms": ["atom_3", "atom_0"]}],
    "name": "head",
-   "id": "lean:field:List:head"}],
+   "id": "lean:field:List:head"},
+  {"types": ["List"],
+   "tuples":
+   [{"types": ["List"], "atoms": ["atom_2"]},
+    {"types": ["List"], "atoms": ["atom_3"]}],
+   "name": "List_cons",
+   "id": "lean:ctor:List.cons"}],
  "atoms":
  [{"type": "Nat", "label": "¿y?", "id": "atom_0"},
   {"type": "List", "label": "xs", "id": "atom_1"},
@@ -539,7 +553,11 @@ def tabStepVal : TabStep :=
 
 /--
 info: {"relations":
- [{"types": ["TabStep", "TabQ", "TabQ"],
+ [{"types": ["TabQ"],
+   "tuples": [{"types": ["TabQ"], "atoms": ["atom_3"]}],
+   "name": "TabQ_q2",
+   "id": "lean:ctor:TabQ.q2"},
+  {"types": ["TabStep", "TabQ", "TabQ"],
    "tuples":
    [{"types": ["TabStep", "TabQ", "TabQ"],
      "atoms": ["atom_0", "atom_1", "atom_2"]},
@@ -548,7 +566,19 @@ info: {"relations":
     {"types": ["TabStep", "TabQ", "TabQ"],
      "atoms": ["atom_0", "atom_3", "atom_1"]}],
    "name": "step",
-   "id": "lean:field:TabStep:step"}],
+   "id": "lean:field:TabStep:step"},
+  {"types": ["TabStep"],
+   "tuples": [{"types": ["TabStep"], "atoms": ["atom_0"]}],
+   "name": "TabStep_mk",
+   "id": "lean:ctor:TabStep.mk"},
+  {"types": ["TabQ"],
+   "tuples": [{"types": ["TabQ"], "atoms": ["atom_1"]}],
+   "name": "TabQ_q0",
+   "id": "lean:ctor:TabQ.q0"},
+  {"types": ["TabQ"],
+   "tuples": [{"types": ["TabQ"], "atoms": ["atom_2"]}],
+   "name": "TabQ_q1",
+   "id": "lean:ctor:TabQ.q1"}],
  "atoms":
  [{"type": "TabStep", "label": "mk", "id": "atom_0"},
   {"type": "TabQ", "label": "q0", "id": "atom_1"},
@@ -560,7 +590,11 @@ info: {"relations":
 
 set_option linter.unusedVariables false in
 /--
-info: step(mk, q0, q1)
+info: TabQ_q0(q0)
+TabQ_q1(q1)
+TabQ_q2(q2)
+TabStep_mk(mk)
+step(mk, q0, q1)
 step(mk, q1, q2)
 step(mk, q2, q0)
 -/

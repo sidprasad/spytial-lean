@@ -52,11 +52,21 @@ public inductive Allocation where
   | reused (id : String)
   deriving Repr, BEq, DecidableEq
 
+/-- A structural value exposes either a literal spelling or a constructor.
+Opaque leaves belong to the expression adapter and have neither. -/
+public inductive Head where
+  | literal (text : String)
+  | ctor (shortName qualifiedName : String)
+  deriving BEq, Inhabited
+
+@[expose] public def Head.label : Head → String
+  | .literal text | .ctor text _ => text
+
 /-- A frontend-neutral structural value presented to the relationalization engine. -/
 public inductive Node (typeKey : Type u) (valueKey : Type v) where
   | value
       (identity : Identity typeKey valueKey)
-      (type label : String)
+      (type : String) (head : Head)
       (fields : List (String × Node typeKey valueKey))
 
 /-- Traverse ordinary fields in source order. Exposure may skip a field (a proof, or a function
@@ -107,6 +117,17 @@ public structure Engine (typeKey : Type u) (valueKey : Type v)
   let existing := graph.relations.getD id { name, types, tuples := #[] }
   let updated := { existing with tuples := existing.tuples.push tuple }
   { graph with relations := graph.relations.insert id updated }
+
+/-- A constructor is a unary relation on its datatype, including for nullary constructors. -/
+@[expose] public def Graph.addConstructor (graph : Graph) (owner type shortName qualifiedName : String) : Graph :=
+  graph.addTuple (constructorRelationName type shortName) #[type]
+    { atoms := #[owner], types := #[type] } (constructorRelationId qualifiedName)
+
+@[expose] public def Graph.addStructuralAtom (graph : Graph) (atom : JsonAtom) (head : Head) : Graph :=
+  let graph := graph.addAtom atom
+  match head with
+  | .literal _ => graph
+  | .ctor short full => graph.addConstructor atom.id atom.type short full
 
 /-- Add the binary relation edge used for an ordinary constructor or structure field. -/
 @[expose] public def Graph.addField (graph : Graph)
@@ -183,14 +204,14 @@ mutual
   @[expose] public def Engine.addNode [BEq typeKey] [Hashable typeKey]
       [BEq valueKey] [Hashable valueKey] (engine : Engine typeKey valueKey) :
       Node typeKey valueKey → String × Engine typeKey valueKey
-    | .value identity type label fields =>
+    | .value identity type head fields =>
         match engine.intern identity with
         | (.reused id, engine) => (id, engine)
         | (.fresh id, engine) =>
             let (_, engine) := (emitStructure
               (m := StateM (Engine typeKey valueKey))
-              (fun atom => modify fun state => { state with graph := state.graph.addAtom atom })
-              { id, type, label }
+              (fun atom => modify fun state => { state with graph := state.graph.addStructuralAtom atom head })
+              { id, type, label := head.label }
               (modify fun state => state.addFields id type fields)).run engine
             (id, engine)
   termination_by node => sizeOf node

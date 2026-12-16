@@ -58,9 +58,13 @@ private meta def checkExactProof (value : Expr) (datum : RootedJsonDataInstance)
   -- Relation-array order is not part of the structural interpretation.
   let reordered := { datum with data.relations := datum.data.relations.reverse }
   checkExactProof value reordered (← Reify.certifyReification value reordered)
-  -- Changing the emitted graph must invalidate its certificate.
-  let altered := { datum with data.atoms := datum.data.atoms.map fun atom =>
+  -- A contextual display name can replace the constructor label.
+  let renamed := { datum with data.atoms := datum.data.atoms.map fun atom =>
     if atom.id == datum.root then { atom with label := "wrongConstructor" } else atom }
+  checkExactProof value renamed (← Reify.certifyReification value renamed)
+  -- Removing the branch fact invalidates the certificate even with the original label.
+  let altered := { datum with data.relations := datum.data.relations.filter fun r =>
+    r.id != constructorRelationId "ReifyCertificationTest.Tree.branch" }
   let rejected ← try
     discard <| Reify.certifyReification value altered
     pure false

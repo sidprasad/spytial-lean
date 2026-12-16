@@ -70,6 +70,48 @@ private structure CoarsePair where
 /- The deriving boundary is enforced, rather than silently emitting a decoder for data the
 existing constructor walk cannot invert. -/
 /--
+error: cannot derive `SpytialReify` for `ReifyPropFixture`: reification requires a data type in `Type`, found a proposition
+-/
+#guard_msgs in
+inductive ReifyPropFixture : Prop where
+  | intro
+  deriving SpytialReify
+
+/--
+error: cannot derive `SpytialReify` for `ReifyParamFixture`: parameters must range over `Type`, found n : Nat
+-/
+#guard_msgs in
+structure ReifyParamFixture (n : Nat) where
+  index : Fin n
+  deriving SpytialReify
+
+/--
+error: cannot derive `SpytialReify` for `ReifyDependentFixture`: a constructor field depends on an earlier field
+-/
+#guard_msgs in
+structure ReifyDependentFixture where
+  n : Nat
+  index : Fin n
+  deriving SpytialReify
+
+/--
+error: cannot derive `SpytialReify` for `ReifyProofFixture`: proof fields require proof reconstruction
+-/
+#guard_msgs in
+structure ReifyProofFixture where
+  n : Nat
+  valid : n > 0
+  deriving SpytialReify
+
+/--
+error: cannot derive `SpytialReify` for `ReifyTypeFixture`: type-valued fields are not supported
+-/
+#guard_msgs in
+structure ReifyTypeFixture where
+  element : Type
+  deriving SpytialReify
+
+/--
 error: cannot derive `SpytialReify` for `ReifyIndexedFixture`: indexed inductive families require dependent reconstruction
 -/
 #guard_msgs in

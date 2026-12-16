@@ -58,6 +58,13 @@ the relation's name. -/
     unless got == #[#["Nat", "Nat", "MTree"], #["Nat", "Nat", "Bool"]] do
       throwError "scrutinee.binary.tuple-types: got {toString (repr got)}"
 
+-- A constructor awaiting arguments is a function, not a node of the result type.
+#eval show MetaM Unit from do
+  let partialNode := mkApp (mkConst ``MTree.node) (mkApp (mkConst ``MTree.leaf) (mkRawNatLit 1))
+  let di ← relationalize partialNode
+  if di.relations.any (fun r => isConstructorId r.id) then
+    throwError "partial application received constructor membership"
+
 /-! ## Every column carries its own type
 
 The child's type, not a second copy of the owner's. -/
@@ -65,15 +72,17 @@ The child's type, not a second copy of the owner's. -/
 #eval show MetaM Unit from do
   let cell := mkApp2 (mkConst ``Cell.mk) (mkRawNatLit 3) (mkStrLit "x")
   assertCanon "types.ctor" (← relationalize cell)
-    "Cell|mk\nNat|3\nString|\"x\"\ntag[Cell,String]:0,2\nvalue[Cell,Nat]:0,1"
+    "Cell|mk\nNat|3\nString|\"x\"\nCell_mk[Cell]:0\ntag[Cell,String]:0,2\nvalue[Cell,Nat]:0,1"
 
 #eval show MetaM Unit from do
   assertCanon "types.table" (← relationalize (mkConst ``parity))
-    "Bool → Nat|parity\nBool|false\nBool|true\nNat|0\nNat|1\nmaps[Bool → Nat,Bool,Nat]:0,1,3;0,2,4"
+    "Bool → Nat|parity\nBool|false\nBool|true\nNat|0\nNat|1\nBool_false[Bool]:1\nBool_true[Bool]:2\n\
+     maps[Bool → Nat,Bool,Nat]:0,1,3;0,2,4"
 
 #eval show MetaM Unit from do
   assertCanon "types.projection" (← relationalize (mkConst ``mystery))
-    "Cell|Cell\nNat|mystery.1\nString|mystery.2\ntag[Cell,String]:0,2\nvalue[Cell,Nat]:0,1"
+    "Cell|Cell\nNat|mystery.1\nString|mystery.2\nCell_mk[Cell]:0\ntag[Cell,String]:0,2\n\
+     value[Cell,Nat]:0,1"
 
 /-! ## Enumerable function fields are flat n-ary tables
 
@@ -124,19 +133,24 @@ public def mixedVal : Mixed := { m := fun b s => if b then s.length else 0 }
 
 #eval show MetaM Unit from do
   assertCanon "table.bool" (← relationalize (mkConst ``boolFVal))
-    "BoolF|mk\nBool|false\nBool|true\nNat|0\nNat|1\nf[BoolF,Bool,Nat]:0,1,3;0,2,4"
+    "BoolF|mk\nBool|false\nBool|true\nNat|0\nNat|1\nBoolF_mk[BoolF]:0\nBool_false[Bool]:1\n\
+     Bool_true[Bool]:2\nf[BoolF,Bool,Nat]:0,1,3;0,2,4"
 
 #eval show MetaM Unit from do
   assertCanon "table.enum" (← relationalize (mkConst ``qStepVal))
-    "QStep|mk\nQ|q0\nQ|q1\nQ|q2\nstep[QStep,Q,Q]:0,1,2;0,2,3;0,3,1"
+    "QStep|mk\nQ|q0\nQ|q1\nQ|q2\nQStep_mk[QStep]:0\nQ_q0[Q]:1\nQ_q1[Q]:2\nQ_q2[Q]:3\n\
+     step[QStep,Q,Q]:0,1,2;0,2,3;0,3,1"
 
 #eval show MetaM Unit from do
   assertCanon "table.fin" (← relationalize (mkConst ``finFVal))
-    "FinF|mk\nFin|mk\nNat|0\nFin|mk\nNat|1\ng[FinF,Fin,Nat]:0,1,2;0,3,4\nval[Fin,Nat]:1,2;3,4"
+    "FinF|mk\nFin|mk\nNat|0\nFin|mk\nNat|1\nFinF_mk[FinF]:0\nFin_mk[Fin]:1;3\n\
+     g[FinF,Fin,Nat]:0,1,2;0,3,4\nval[Fin,Nat]:1,2;3,4"
 
 #eval show MetaM Unit from do
   assertCanon "table.product" (← relationalize (mkConst ``daVal))
-    "DA|mk\nQ|q0\nQ|q1\nQ|q2\nBool|false\nBool|true\ntr[DA,Q,Bool,Q]:0,1,4,1;0,1,5,2;0,2,4,3;0,2,5,1;0,3,4,2;0,3,5,3"
+    "DA|mk\nQ|q0\nQ|q1\nQ|q2\nBool|false\nBool|true\nBool_false[Bool]:4\nBool_true[Bool]:5\n\
+     DA_mk[DA]:0\nQ_q0[Q]:1\nQ_q1[Q]:2\nQ_q2[Q]:3\n\
+     tr[DA,Q,Bool,Q]:0,1,4,1;0,1,5,2;0,2,4,3;0,2,5,1;0,3,4,2;0,3,5,3"
 
 /-! ## What stays a labeled λ leaf
 
@@ -145,15 +159,15 @@ A non-enumerable domain — in any binder position — and a domain product over
 
 #eval show MetaM Unit from do
   assertCanon "table.nonenum" (← relationalize (mkConst ``procVal))
-    "Proc|mk\nString → Nat|λ s\nprocess[Proc,String → Nat]:0,1"
+    "Proc|mk\nString → Nat|λ s\nProc_mk[Proc]:0\nprocess[Proc,String → Nat]:0,1"
 
 #eval show MetaM Unit from do
   assertCanon "table.partial" (← relationalize (mkConst ``mixedVal))
-    "Mixed|mk\nBool → String → Nat|λ b\nm[Mixed,Bool → String → Nat]:0,1"
+    "Mixed|mk\nBool → String → Nat|λ b\nMixed_mk[Mixed]:0\nm[Mixed,Bool → String → Nat]:0,1"
 
 #eval show MetaM Unit from do
   assertCanon "table.cap" (← relationalize (mkConst ``daVal) { maxTableTuples := 3 })
-    "DA|mk\nQ → Bool → Q|λ q\ntr[DA,Q → Bool → Q]:0,1"
+    "DA|mk\nQ → Bool → Q|λ q\nDA_mk[DA]:0\ntr[DA,Q → Bool → Q]:0,1"
 
 /-! ## Root-level functions tabulate under `maps`
 
@@ -165,7 +179,8 @@ private meta def boolLam : MetaM Expr :=
 
 #eval show MetaM Unit from do
   assertCanon "table.root" (← relationalize (← boolLam))
-    "Bool → Nat|λ b\nBool|false\nBool|true\nNat|0\nNat|1\nmaps[Bool → Nat,Bool,Nat]:0,1,3;0,2,4"
+    "Bool → Nat|λ b\nBool|false\nBool|true\nNat|0\nNat|1\nBool_false[Bool]:1\nBool_true[Bool]:2\n\
+     maps[Bool → Nat,Bool,Nat]:0,1,3;0,2,4"
 
 /-! ## Decidable `Prop` codomains are relation tuples
 
@@ -200,19 +215,20 @@ public def undecVal : Undec := { p := fun q => myProp q }
 
 #eval show MetaM Unit from do
   assertCanon "prop.table" (← relationalize (mkConst ``propRelVal))
-    "PropRel|mk\nQ|q0\nQ|q2\nQ|q1\nrel[PropRel,Q,Q]:0,1,1;0,1,2;0,3,3;0,2,2"
+    "PropRel|mk\nQ|q0\nQ|q2\nQ|q1\nPropRel_mk[PropRel]:0\nQ_q0[Q]:1\nQ_q1[Q]:3\nQ_q2[Q]:2\n\
+     rel[PropRel,Q,Q]:0,1,1;0,1,2;0,3,3;0,2,2"
 
 #eval show MetaM Unit from do
   assertCanon "prop.sparse" (← relationalize (mkConst ``sparseVal))
-    "Sparse|mk\nQ|q0\nQ|q1\nrel[Sparse,Q,Q]:0,1,2"
+    "Sparse|mk\nQ|q0\nQ|q1\nQ_q0[Q]:1\nQ_q1[Q]:2\nSparse_mk[Sparse]:0\nrel[Sparse,Q,Q]:0,1,2"
 
 #eval show MetaM Unit from do
   assertCanon "prop.empty" (← relationalize (mkConst ``neverVal))
-    "Never|mk\nrel[Never,Q,Q]:"
+    "Never|mk\nNever_mk[Never]:0\nrel[Never,Q,Q]:"
 
 #eval show MetaM Unit from do
   assertCanon "prop.undecidable" (← relationalize (mkConst ``undecVal))
-    "Undec|mk\nQ → Prop|λ q\np[Undec,Q → Prop]:0,1"
+    "Undec|mk\nQ → Prop|λ q\nUndec_mk[Undec]:0\np[Undec,Q → Prop]:0,1"
 
 /-! ### A set is the same table
 
@@ -239,11 +255,11 @@ public def naLitVal : NALit := { accept := {Q.q0, Q.q2} }
 
 #eval show MetaM Unit from do
   assertCanon "prop.set" (← relationalize (mkConst ``naVal))
-    "NA|mk\nQ|q0\nQ|q2\naccept[NA,Q]:0,1;0,2"
+    "NA|mk\nQ|q0\nQ|q2\nNA_mk[NA]:0\nQ_q0[Q]:1\nQ_q2[Q]:2\naccept[NA,Q]:0,1;0,2"
 
 #eval show MetaM Unit from do
   assertCanon "prop.set.literal" (← relationalize (mkConst ``naLitVal))
-    "NALit|mk\nQ → Prop|insert\naccept[NALit,Set Q]:0,1"
+    "NALit|mk\nQ → Prop|insert\nNALit_mk[NALit]:0\naccept[NALit,Set Q]:0,1"
 
 /-! ## An empty domain registers the relation -/
 
@@ -255,7 +271,7 @@ public def emptyDomVal : EmptyDom := { f := fun e => e.elim, g := fun e => e.eli
 
 #eval show MetaM Unit from do
   assertCanon "table.emptydom" (← relationalize (mkConst ``emptyDomVal))
-    "EmptyDom|mk\nf[EmptyDom,Empty,Nat]:\ng[EmptyDom,Empty]:"
+    "EmptyDom|mk\nEmptyDom_mk[EmptyDom]:0\nf[EmptyDom,Empty,Nat]:\ng[EmptyDom,Empty]:"
 
 /-! ## Identity decides whether a domain value and a result are one atom -/
 
@@ -282,11 +298,14 @@ public def propRelIVal : PropRelI :=
 
 #eval show MetaM Unit from do
   assertCanon "table.identity" (← relationalize (mkConst ``daiVal))
-    "DAI|mk\nQI|q0\nQI|q1\nQI|q2\nBool|false\nBool|true\ntr[DAI,QI,Bool,QI]:0,1,4,1;0,1,5,2;0,2,4,3;0,2,5,1;0,3,4,2;0,3,5,3"
+    "DAI|mk\nQI|q0\nQI|q1\nQI|q2\nBool|false\nBool|true\nBool_false[Bool]:4\nBool_true[Bool]:5\n\
+     DAI_mk[DAI]:0\nQI_q0[QI]:1\nQI_q1[QI]:2\nQI_q2[QI]:3\n\
+     tr[DAI,QI,Bool,QI]:0,1,4,1;0,1,5,2;0,2,4,3;0,2,5,1;0,3,4,2;0,3,5,3"
 
 #eval show MetaM Unit from do
   assertCanon "prop.identity" (← relationalize (mkConst ``propRelIVal))
-    "PropRelI|mk\nQI|q0\nQI|q2\nQI|q1\nrel[PropRelI,QI,QI]:0,1,1;0,1,2;0,3,3;0,2,2"
+    "PropRelI|mk\nQI|q0\nQI|q2\nQI|q1\nPropRelI_mk[PropRelI]:0\nQI_q0[QI]:1\nQI_q1[QI]:3\n\
+     QI_q2[QI]:2\nrel[PropRelI,QI,QI]:0,1,1;0,1,2;0,3,3;0,2,2"
 
 /-! ## The two-pass reference walks the same tables -/
 
@@ -315,7 +334,10 @@ public def subDAFin : SubDA (Fin 3) Bool where
 
 #eval show MetaM Unit from do
   assertCanon "table.subobject" (← relationalize (mkConst ``subDAFin))
-    "SubDA|mk\nFLTS|mk\nFin|mk\nNat|0\nFin|mk\nNat|1\nFin|mk\nNat|2\nBool|false\nBool|true\nstart[SubDA,Fin]:0,2\ntoFLTS[SubDA,FLTS]:0,1\ntr[FLTS,Fin,Bool,Fin]:1,2,8,2;1,2,9,4;1,4,8,4;1,4,9,6;1,6,8,6;1,6,9,2\nval[Fin,Nat]:2,3;4,5;6,7"
+    "SubDA|mk\nFLTS|mk\nFin|mk\nNat|0\nFin|mk\nNat|1\nFin|mk\nNat|2\nBool|false\nBool|true\n\
+     Bool_false[Bool]:8\nBool_true[Bool]:9\nFLTS_mk[FLTS]:1\nFin_mk[Fin]:2;4;6\nSubDA_mk[SubDA]:0\n\
+     start[SubDA,Fin]:0,2\ntoFLTS[SubDA,FLTS]:0,1\n\
+     tr[FLTS,Fin,Bool,Fin]:1,2,8,2;1,2,9,4;1,4,8,4;1,4,9,6;1,6,8,6;1,6,9,2\nval[Fin,Nat]:2,3;4,5;6,7"
 
 #eval show MetaM Unit from do
   assertMatchesReference "diff.table.bool" (mkConst ``boolFVal)
@@ -347,7 +369,8 @@ public def boxed : Boxed := { rel := fun a b => Linked a b }
 
 #eval show Lean.Elab.TermElabM Unit from do
   assertCanon "prop.behind.def" (← relationalize (mkConst ``boxed))
-    "Boxed|mk\nBool|false\nBool|true\nrel[Boxed,Bool,Bool]:0,1,1;0,2,2"
+    "Boxed|mk\nBool|false\nBool|true\nBool_false[Bool]:1\nBool_true[Bool]:2\nBoxed_mk[Boxed]:0\n\
+     rel[Boxed,Bool,Bool]:0,1,1;0,2,2"
 
 /-! ## A field name outside Lean's identifier alphabet
 
@@ -361,4 +384,4 @@ public def sMemVal : SMem := { «∈» := 1 }
 
 #eval show MetaM Unit from do
   assertCanon "field.symbolic" (← relationalize (mkConst ``sMemVal))
-    "SMem|mk\nNat|1\n∈[SMem,Nat]:0,1"
+    "SMem|mk\nNat|1\nSMem_mk[SMem]:0\n∈[SMem,Nat]:0,1"

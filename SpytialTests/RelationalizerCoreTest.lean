@@ -52,15 +52,15 @@ private def identityAllocations : Array Allocation :=
   #[first, same, otherType, writtenOnce, writtenTwice]
 
 private def sharedFields : RootedJsonDataInstance :=
-  walk <| .value .asWritten "Pair" "mk" [
-    ("first", .value (.keyed "Nat" "one") "Nat" "1" []),
-    ("second", .value (.keyed "Nat" "one") "Nat" "1" [])
+  walk <| .value .asWritten "Pair" (.ctor "mk" "Pair.mk") [
+    ("first", .value (.keyed "Nat" "one") "Nat" (.literal "1") []),
+    ("second", .value (.keyed "Nat" "one") "Nat" (.literal "1") [])
   ]
 
 private def writtenFields : RootedJsonDataInstance :=
-  walk (.value .asWritten "Pair" "mk" [
-    ("first", .value .asWritten "Nat" "1" []),
-    ("second", .value .asWritten "Nat" "1" [])
+  walk (.value .asWritten "Pair" (.ctor "mk" "Pair.mk") [
+    ("first", .value .asWritten "Nat" (.literal "1") []),
+    ("second", .value .asWritten "Nat" (.literal "1") [])
   ] : Node String String)
 
 example : sample.root = "atom_0" := by native_decide
@@ -119,11 +119,11 @@ example : traversalEvents = #[
 
 /-- Reuse must not visit an otherwise different descendant: custom identity semantics are unchanged. -/
 private def reusedSubtree : RootedJsonDataInstance :=
-  walk (.value .asWritten "Pair" "mk" [
-    ("left", .value (.keyed "Box" "same") "Box" "mk"
-      [("value", .value .asWritten "Nat" "1" [])]),
-    ("right", .value (.keyed "Box" "same") "Box" "mk"
-      [("value", .value .asWritten "Nat" "2" [])])
+  walk (.value .asWritten "Pair" (.ctor "mk" "Pair.mk") [
+    ("left", .value (.keyed "Box" "same") "Box" (.ctor "mk" "Box.mk")
+      [("value", .value .asWritten "Nat" (.literal "1") [])]),
+    ("right", .value (.keyed "Box" "same") "Box" (.ctor "mk" "Box.mk")
+      [("value", .value .asWritten "Nat" (.literal "2") [])])
   ] : Node String String)
 
 example : reusedSubtree.data.atoms.map (·.label) = #["mk", "mk", "1"] := by

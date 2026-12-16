@@ -11,9 +11,9 @@ unchecked shared walker followed by `reify` returns `Except.ok x`.
 
 For a parameterized declaration, instantiate its parameters first, for example
 `instance : LosslessIdentity (List Nat) := by spytial_lossless` proves the claim for every list.
-The derivation enumerates reachable types, proves key injectivity by
-induction, and proves compatibility between those types' reuse keys. It never enumerates values
-or invokes the graph builder to decide whether a value round-trips.
+The derivation enumerates reachable types, proves key injectivity by induction, and proves
+compatibility between those types' reuse keys. This establishes the sharing hypothesis for
+`Structural.relationalizeCandidate_represents` independently of the datum and decoder.
 
 Derivation requires the selected identity/exposure equations to be available. Public generated
 equations are exported when this preserves instance selection; private/local dependencies retain
@@ -71,13 +71,20 @@ public class LosslessIdentity (alpha : Type u) [SpytialReify alpha]
     [StructuralReification alpha] [ValueIdentity alpha] [StructuralExposure alpha] : Prop where
   coherent : ∀ value : alpha, StructuralEncoding.Node.Coherent (StructuralExposure.nodeOf value)
 
-/-- Every value of a type with a proved structural identity policy survives the unchecked,
-identity-aware shared walker. No runtime representation check or fallback is involved. -/
+/-- Correctness of relationalization. For each value, relationalization with lossless sharing
+produces a rooted datum that represents that value. No runtime check or fallback is needed. -/
+public theorem Structural.relationalizeCandidate_represents {alpha : Type u}
+    [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
+    [StructuralExposure alpha] [LosslessIdentity alpha] (value : alpha) :
+    StructurallyRepresents (relationalizeCandidate value) value :=
+  relationalizeCandidate_represents_of_coherent value (LosslessIdentity.coherent value)
+
+/-- Reconstruction follows by reifying the representation established by relationalization. -/
 public theorem Structural.reify_relationalize_of_lossless {alpha : Type u}
     [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
     [StructuralExposure alpha] [LosslessIdentity alpha] (value : alpha) :
     reify (relationalizeCandidate value) = Except.ok value :=
-  reify_relationalizeCandidate_of_coherent value (LosslessIdentity.coherent value)
+  reify_of_structurallyRepresents (relationalizeCandidate_represents value)
 
 /-- Reconstructing an imported value preserves any pure textual inspection of that value.
 

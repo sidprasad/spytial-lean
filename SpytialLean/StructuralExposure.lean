@@ -9,50 +9,22 @@ public import SpytialLean.StructuralSharing
 namespace SpytialLean
 
 /-!
-# Typed exposure for the shared relationalization engine
+# Correctness of structural relationalization
 
-`RelationalizerCore.Engine` is the graph-building state machine. It owns atom allocation, identity
-interning, and relation construction. A `StructuralExposure α` exposes an `α` as the structural
-nodes consumed by that walker.
+A `StructuralExposure α` describes a value by its literal or constructor and its named
+fields. For a supported inductive type, including a structure, `deriving SpytialReify`
+generates this description by pattern matching. The expression adapter in `Relationalizer`
+discovers structure from `Lean.Expr` in `MetaM`. Both use the same rules for atoms,
+constructor membership, sharing and field relations.
 
-The expression adapter in `Relationalizer` discovers the same information from `Lean.Expr` in
-`MetaM`. For a supported datatype, `deriving SpytialReify` instead generates an ordinary pattern
-matcher from `α` to structural nodes. The generated function is pure; only the deriving handler
-that writes it requires `MetaM`.
+`Structural.relationalizeCandidate_represents_of_coherent` proves that the rooted datum
+represents the input value. Occurrences sharing a key must have the same exposed structure,
+including all their fields. Applying `reify_of_structurallyRepresents` then gives reconstruction.
+`LosslessIdentity` supplies the sharing hypothesis for every value of a type.
 
-The typed entry point is consequently just composition with the shared walker:
-
-```text
-α --StructuralExposure.expose--> Node --RelationalizerCore.walk--> rooted datum
-```
-
-`reify_relationalizeCandidate_of_coherent` proves that this unchecked composition round-trips when
-reuse keys reflect constructor/field structure at every reachable occurrence. This is an input
-identity law, not an assumption that the output datum already represents the value. The shared
-engine's preservation proof establishes that intermediate fact.
-
-The optional `deriving LosslessIdentity` handler proves this identity hypothesis automatically for
-concrete supported types. Its round-trip theorem applies to `relationalizeCandidate` below, not
-to the checked convenience wrapper.
-
-The convenience function `Structural.relationalize` keeps the normal identity-aware result when
-that result structurally represents the input.
-If a custom identity merges structurally different values, it sends the same exposed nodes through
-the same walker with occurrence-preserving identity. This yields the universal round trip:
-
-```lean
-reify (Structural.relationalize x) = Except.ok x
-```
-
-Structural reconstruction is a capability defined by the laws of `StructuralReification` and
-`StructuralExposure`. Types can supply these instances and proofs directly. `LosslessIdentity`
-separately certifies that the selected sharing policy preserves all reachable structure.
-
-Automatic derivation supports primitives plus regular, first-order, non-indexed inductive types
-and structures. Data fields may be explicit, implicit, strict-implicit, or instance-implicit;
-their Spytial relation names must be distinct within each constructor. Dependent or indexed
-families, mutual, nested, and non-regular recursion, and proof-, type-, or function-valued fields
-are outside the current deriving handler.
+`Structural.relationalizeAsWritten` preserves each occurrence, so its representation
+theorem needs no sharing hypothesis. The checked wrapper `Structural.relationalize`
+falls back to that policy if the original datum fails the representation check.
 -/
 
 /-- The value-level identity information that typed exposure can pass to the shared walker. -/
@@ -82,14 +54,14 @@ public instance (priority := 1) : ValueIdentity alpha where
 /-- One exposed value before its own identity policy is attached. -/
 public structure ExposedValue where
   typeName : String
-  label : String
+  head : RelationalizerCore.Head
   fields : List (String × RelationalizerCore.Node IdentityKey IdentityKey) := []
 
 /-- Attach a value's identity policy to its exposed structural payload. -/
 @[expose] public def ExposedValue.withIdentity [ValueIdentity alpha]
     (typeKey : IdentityKey) (value : alpha) (node : ExposedValue) :
     RelationalizerCore.Node IdentityKey IdentityKey :=
-  .value (valueIdentity typeKey value) node.typeName node.label node.fields
+  .value (valueIdentity typeKey value) node.typeName node.head node.fields
 
 /-- A certified typed exposure into the structural nodes accepted by the shared engine.
 
@@ -145,33 +117,33 @@ namespace Structural
     (value : alpha) : RootedJsonDataInstance :=
   RelationalizerCore.walk (StructuralExposure.nodeOf value)
 
-/-- Reconstruction through the unchecked identity-aware walk. The identity law concerns the
-input structure alone: equal reuse keys must denote the same full constructor/field tree,
-including occurrences below the root. No runtime representation check or fallback is used. -/
+/-- Correctness of relationalization for a value with coherent sharing. The datum represents
+the source literal or constructor and its fields. The sharing law concerns only the input. -/
+public theorem relationalizeCandidate_represents_of_coherent {alpha : Type u}
+    [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
+    [StructuralExposure alpha] (value : alpha)
+    (coherent : StructuralEncoding.Node.Coherent (StructuralExposure.nodeOf value)) :
+    StructurallyRepresents (relationalizeCandidate value) value := by
+  apply StructuralExposure.representsAt_of_node
+  exact StructuralEncoding.walk_coherent_represents _
+    (StructuralExposure.nodeOf_wellFormed value) coherent
+
+/-- Reification recovers the value when all occurrences sharing a key agree. -/
+public theorem reify_relationalizeCandidate_of_coherent {alpha : Type u}
+    [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
+    [StructuralExposure alpha] (value : alpha)
+    (coherent : StructuralEncoding.Node.Coherent (StructuralExposure.nodeOf value)) :
+    reify (relationalizeCandidate value) = Except.ok value :=
+  reify_of_structurallyRepresents (relationalizeCandidate_represents_of_coherent value coherent)
+
+/-- Assigning a single exposed structure to each key also establishes coherent sharing. -/
 public theorem reify_relationalizeCandidate {alpha : Type u}
     [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
     [StructuralExposure alpha] (value : alpha)
     (meaning : IdentityKey × IdentityKey → RelationalizerCore.Node IdentityKey IdentityKey)
     (sound : StructuralEncoding.Node.IdentitySound meaning (StructuralExposure.nodeOf value)) :
-    reify (relationalizeCandidate value) = Except.ok value := by
-  apply reify_of_structurallyRepresents
-  unfold StructurallyRepresents structurallyRepresents relationalizeCandidate
-  apply StructuralExposure.representsAt_of_node
-  exact StructuralEncoding.walk_sharing_represents _ meaning
-    (StructuralExposure.nodeOf_wellFormed value) sound
-
-/-- The usual structural identity law suffices: any two reachable occurrences with the same
-reuse key have equal constructor/field structure. The conclusion uses the unchecked walk. -/
-public theorem reify_relationalizeCandidate_of_coherent {alpha : Type u}
-    [SpytialReify alpha] [StructuralReification alpha] [ValueIdentity alpha]
-    [StructuralExposure alpha] (value : alpha)
-    (coherent : StructuralEncoding.Node.Coherent (StructuralExposure.nodeOf value)) :
-    reify (relationalizeCandidate value) = Except.ok value := by
-  apply reify_of_structurallyRepresents
-  unfold StructurallyRepresents structurallyRepresents relationalizeCandidate
-  apply StructuralExposure.representsAt_of_node
-  exact StructuralEncoding.walk_coherent_represents _
-    (StructuralExposure.nodeOf_wellFormed value) coherent
+    reify (relationalizeCandidate value) = Except.ok value :=
+  reify_relationalizeCandidate_of_coherent value sound.coherent
 
 /-- Send the same exposure through the same walk with occurrence-preserving identity. -/
 @[expose] public def relationalizeAsWritten {alpha : Type u}
@@ -242,7 +214,7 @@ end Structural
 
 public instance [ValueIdentity Nat] : StructuralExposure Nat where
   typeKey := natTypeKey
-  expose value := { typeName := "Nat", label := value.repr }
+  expose value := { typeName := "Nat", head := .literal value.repr }
   wellFormed _ := by
     simp [ExposedValue.withIdentity, StructuralEncoding.Node.WellFormed,
       StructuralEncoding.Node.FieldsWellFormed]
@@ -254,10 +226,10 @@ public instance [ValueIdentity Nat] : StructuralExposure Nat where
         cases atom : datum.expectAtom root "Nat" with
         | error error =>
             simp [StructuralEncoding.Node.representsAt, ExposedValue.withIdentity,
-              JsonDataInstance.constructorRepresents, atom] at represented
+              StructuralEncoding.Node.headRepresents, atom] at represented
         | ok found =>
             simp only [StructuralEncoding.Node.representsAt, ExposedValue.withIdentity,
-              JsonDataInstance.constructorRepresents, atom, List.all_nil, Bool.and_true,
+              StructuralEncoding.Node.headRepresents, atom, List.all_nil, Bool.and_true,
               beq_iff_eq] at represented
             simp [natRepresentsAt, atom, represented, parseNatLabel?_repr]
 
@@ -266,7 +238,7 @@ public instance [ValueIdentity Nat] : StructuralExposure Nat where
 
 public instance [ValueIdentity String] : StructuralExposure String where
   typeKey := stringTypeKey
-  expose value := { typeName := "String", label := "\"" ++ value ++ "\"" }
+  expose value := { typeName := "String", head := .literal ("\"" ++ value ++ "\"") }
   wellFormed _ := by
     simp [ExposedValue.withIdentity, StructuralEncoding.Node.WellFormed,
       StructuralEncoding.Node.FieldsWellFormed]
@@ -278,10 +250,10 @@ public instance [ValueIdentity String] : StructuralExposure String where
         cases atom : datum.expectAtom root "String" with
         | error error =>
             simp [StructuralEncoding.Node.representsAt, ExposedValue.withIdentity,
-              JsonDataInstance.constructorRepresents, atom] at represented
+              StructuralEncoding.Node.headRepresents, atom] at represented
         | ok found =>
             simpa [stringRepresentsAt, StructuralEncoding.Node.representsAt,
-              ExposedValue.withIdentity, JsonDataInstance.constructorRepresents,
+              ExposedValue.withIdentity, StructuralEncoding.Node.headRepresents,
               atom] using represented
 
 /-- Every primitive Nat survives the unchecked shared walk, for any selected identity policy. -/

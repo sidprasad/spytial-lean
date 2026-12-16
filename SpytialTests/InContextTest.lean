@@ -130,6 +130,16 @@ private inductive polymorphicRelation : {Type_ : Type} → Type_ → Prop where
 
 /-! ## Equalities refine structure -/
 
+-- Only the cons cell is known. The local variable named nil remains unconstrained.
+#eval show Lean.Elab.TermElabM Unit from do
+  let list := mkApp (mkConst ``List [.zero]) (mkConst ``Nat)
+  withLocalDeclD `xs list fun xs => do
+  withLocalDeclD `nil list fun tail => do
+  withLocalDeclD `shape (← mkEq xs (← mkAppM ``List.cons #[mkRawNatLit 7, tail])) fun _ => do
+    let view ← viewOf "consumer.partialList" xs
+    assertCanon "consumer.partialList" view.data
+      "List|xs\nNat|7\nList|nil\nList_cons[List]:0\nhead[List,Nat]:0,1\ntail[List,List]:0,2"
+
 private inductive Tree where
   | leaf (value : Nat)
   | node (left right : Tree)
@@ -147,8 +157,8 @@ private meta def node (left right : Expr) : Expr :=
   withLocalDeclD `shape (← mkAppM ``Eq #[t, node (leaf 1) (leaf 2)]) fun _ => do
     let view ← viewOf "consumer.refinement" t
     assertCanon "consumer.refinement" view.data
-      "Tree|t\nTree|leaf\nNat|1\nTree|leaf\nNat|2\n\
-       left[Tree,Tree]:0,1\nright[Tree,Tree]:0,3\nvalue[Tree,Nat]:1,2;3,4"
+      "Tree|t\nTree|leaf\nNat|1\nTree|leaf\nNat|2\nTree_leaf[Tree]:1;3\nTree_node[Tree]:0\n\
+     left[Tree,Tree]:0,1\nright[Tree,Tree]:0,3\nvalue[Tree,Nat]:1,2;3,4"
 
 /- A fact whose endpoint is a constructor subterm reuses the atom reached by
    the root walk instead of drawing the entire subtree a second time. -/
@@ -159,9 +169,9 @@ private meta def node (left right : Expr) : Expr :=
     withLocalDeclD `h (mkApp P child) fun _ => do
       let view ← viewOf "consumer.sharedSubtermFact" root { rootOnly := false }
       assertCanon "consumer.sharedSubtermFact" view.data
-        "Tree|node\nTree|node\nTree|leaf\nNat|1\nTree|leaf\nNat|2\nTree|leaf\nNat|3\n\
-         P[Tree]:1\nleft[Tree,Tree]:1,2;0,1\nright[Tree,Tree]:1,4;0,6\n\
-         value[Tree,Nat]:2,3;4,5;6,7"
+        "Tree|node\nTree|node\nTree|leaf\nNat|1\nTree|leaf\nNat|2\nTree|leaf\nNat|3\nP[Tree]:1\n\
+     Tree_leaf[Tree]:2;4;6\nTree_node[Tree]:0;1\nleft[Tree,Tree]:1,2;0,1\nright[Tree,Tree]:1,4;0,6\n\
+     value[Tree,Nat]:2,3;4,5;6,7"
 
 /-! ## Existential identity survives translation -/
 
@@ -359,8 +369,8 @@ private def Tree.height : Tree → Nat
     withLocalDeclD `fact (mkApp R (mkApp (mkConst ``Tree.height) root)) fun _ => do
       let view ← viewOf "consumer.unobservedCall" root
       assertCanon "consumer.unobservedCall" view.data
-        "Tree|node\nTree|left\nTree|right\nNat|¿x?\nR[Nat]:3\n\
-         height[Tree,Nat]:0,3\nleft[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
+        "Tree|node\nTree|left\nTree|right\nNat|¿x?\nR[Nat]:3\nTree_node[Tree]:0\nheight[Tree,Nat]:0,3\n\
+     left[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
 
 /- A local equation gives the call its value everywhere it occurs. -/
 #eval show Lean.Elab.TermElabM Unit from do
@@ -374,8 +384,8 @@ private def Tree.height : Tree → Nat
     withLocalDeclD `known (← mkAppM ``Eq #[call, k]) fun _ => do
       let view ← viewOf "consumer.equationCall" root
       assertCanon "consumer.equationCall" view.data
-        "Tree|node\nTree|left\nTree|right\nNat|k\nR[Nat]:3\n\
-         height[Tree,Nat]:0,3\nleft[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
+        "Tree|node\nTree|left\nTree|right\nNat|k\nR[Nat]:3\nTree_node[Tree]:0\nheight[Tree,Nat]:0,3\n\
+     left[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
 
 private def Tree.swap : Tree → Tree
   | .node left right => .node right left
@@ -396,8 +406,8 @@ private def Tree.swap : Tree → Tree
     withLocalDeclD `new (← mkAppM ``Eq #[height after, k]) fun _ => do
       let view ← viewOf "consumer.oldSubtree" after
       assertCanon "consumer.oldSubtree" view.data
-        "Tree|node\nTree|right\nTree|left\nNat|k\n\
-         height[Tree,Nat]:0,3\nleft[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
+        "Tree|node\nTree|right\nTree|left\nNat|k\nTree_node[Tree]:0\nheight[Tree,Nat]:0,3\n\
+     left[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
 
 private structure Sized (tree : Tree) (n : Nat) : Prop where
   height : Tree.height tree = n
@@ -421,9 +431,8 @@ private structure Sized (tree : Tree) (n : Nat) : Prop where
     let observation := mkApp (mkConst ``Tree.height) root
     assertCanon "consumer.activeDomainObservation"
       (← relationalize root {} #[observation])
-      "Tree|node\nTree|left\nTree|right\nNat|¿x?\nNat|¿y?\n\
-       Nat|(max ¿x? ¿y?) + 1\n\
-       height[Tree,Nat]:0,5;1,3;2,4\nleft[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
+      "Tree|node\nTree|left\nTree|right\nNat|¿x?\nNat|¿y?\nNat|(max ¿x? ¿y?) + 1\nTree_node[Tree]:0\n\
+     height[Tree,Nat]:0,5;1,3;2,4\nleft[Tree,Tree]:0,1\nright[Tree,Tree]:0,2"
 
 /- Values introduced by proof-backed context facts join the same active
    domain, so observing the selected endpoint also observes its neighbor. -/

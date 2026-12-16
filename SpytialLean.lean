@@ -14,6 +14,7 @@ public import SpytialLean.RelationalizerCore
 public meta import SpytialLean.Relationalizer
 public import SpytialLean.ReifyCore
 public import SpytialLean.StructuralExposure
+public import SpytialLean.ReifyInstances
 public import SpytialLean.LosslessIdentity
 public import SpytialLean.ReconstructionInvariance
 public import SpytialLean.StructuralReconstruction

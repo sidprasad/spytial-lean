@@ -12,6 +12,42 @@ open SpytialLean
 
 namespace ReificationRulesTest
 
+/- A displayed name is not a constructor. Even with a lossless sharing policy,
+the expression walker can stop at a closed, irreducible leaf. -/
+public inductive Switch where
+  | on | off
+  deriving SpytialIdentity, SpytialReify, LosslessIdentity, DecidableEq
+
+@[irreducible] public def off : Switch := Switch.on
+private def unknown := relationalize% off
+private def known := relationalize% Switch.off
+
+#guard unknown.data.atoms[0]!.label == known.data.atoms[0]!.label
+#guard unknown.data.relations.isEmpty
+example : (reify (α := Switch) unknown).isOk = false := by cbv
+example : reify known = .ok Switch.off := Structural.reify_relationalize_of_lossless _
+#guard !(reify (α := Option Switch) (relationalize% (some off))).isOk
+
+-- Even the same type and constructor spellings can refer to distinct declarations.
+public inductive Other.Switch where
+  | off
+  deriving SpytialReify
+#guard !(reify (α := Other.Switch) known).isOk
+
+-- One membership, up to repetition. Conflicting or malformed evidence fails closed.
+private def withRows (rs : Array JsonRelation) : RootedJsonDataInstance :=
+  { known with data.relations := rs }
+private def membership := known.data.relations[0]!
+#guard (reify (α := Switch) (withRows #[membership, membership])).toOption == some .off
+#guard !(reify (α := Switch) (withRows #[])).isOk
+#guard !(reify (α := Switch) (withRows #[{ membership with id := "observed" }])).isOk
+#guard !(reify (α := Switch) (withRows #[membership, { membership with
+  id := constructorRelationId "ReificationRulesTest.Switch.on" }])).isOk
+#guard !(reify (α := Switch) (withRows #[{ membership with
+  tuples := #[{ atoms := #[known.root], types := #["Other"] }] }])).isOk
+#guard !(reify (α := Switch) (withRows #[{ membership with
+  tuples := #[{ atoms := #[known.root, known.root], types := #["Switch", "Switch"] }] }])).isOk
+
 public structure Leaf where
   value : Nat
   deriving SpytialIdentity, SpytialReify, LosslessIdentity
@@ -27,12 +63,12 @@ example (a b : Nat) :
       .ok b :=
   Structural.reify_fieldPath _ rfl
 
--- Both tags that the default walker uses for a structure select its constructor.
-example {d : JsonDataInstance} {root : String} {atom : JsonAtom} (fuel n : Nat)
-    (found : d.expectAtom root "Leaf" = .ok atom) (tag : atom.label = "Leaf")
+-- Projection and direct construction now share this one inverse rule.
+example {d : JsonDataInstance} {root : String} (fuel n : Nat)
+    (found : d.constructorAt root "Leaf" = .ok (constructorRelationId "ReificationRulesTest.Leaf.mk"))
     (field : d.decodeChildWith root "value" (fun id => SpytialReify.decodeAt d id fuel) = .ok n) :
     SpytialReify.decodeAt d root (fuel + 1) = .ok (Leaf.mk n) :=
-  instSpytialReifyLeaf_decodeAt.ofCtor.mk fuel found (.inr tag) field
+  instSpytialReifyLeaf_decodeAt.ofCtor.mk fuel found field
 
 private def boolDomain := [false, true]
 private theorem allBools (b : Bool) : b ∈ boolDomain := by cases b <;> simp [boolDomain]
@@ -94,7 +130,7 @@ example : TableReification.reifyPredicate gateData.data gateData.root "accepts" 
 -- A repeated tuple denotes the same graph point. Distinct results for one input conflict.
 private def changeFunctionRows (f : Array JsonTuple → Array JsonTuple) : RootedJsonDataInstance :=
   { functionData with data.relations := functionData.data.relations.map fun r =>
-      { r with tuples := f r.tuples } }
+      if r.id == fieldRelationId "Bool → Nat" "maps" then { r with tuples := f r.tuples } else r }
 
 #guard !(reify (α := Bool → Nat) (changeFunctionRows (·.pop))).isOk
 #guard (reify (α := Bool → Nat) (changeFunctionRows (fun rows => rows ++ rows))).toOption.map

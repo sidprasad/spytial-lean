@@ -8,8 +8,11 @@ namespace SpytialLean.StructuralEncoding
 open RelationalizerCore
 
 /-!
-Structural sharing is safe when each reusable key denotes one constructor/field tree. This
-condition concerns the input and its identity policy, not the output datum or the decoder.
+# Correctness of relationalization with sharing
+
+`walk_coherent_represents` proves that reusing an atom preserves the representation of every
+occurrence. Equal keys must denote the same literal or constructor with the same field structure.
+This condition concerns only the input and its identity policy.
 The proof below follows the actual `Engine.addNode`/`addFields` computation, including keys
 registered before their fields have been visited.
 -/
@@ -119,7 +122,7 @@ theorem Coherent.exists_meaning {root : Node T V} (coherent : Coherent root) :
   exact coherent node existsNode.choose key occurrence existsNode.choose_spec.1
     found existsNode.choose_spec.2
 
-public theorem coherent_leaf (identity : Identity T V) (type label : String) :
+public theorem coherent_leaf (identity : Identity T V) (type : String) (label : Head) :
     Coherent (.value identity type label []) := by
   intro a b key occursA occursB _ _
   cases occursA with
@@ -169,7 +172,7 @@ mutual
   theorem Graph.Encodes.asWritten (encoded : Encodes graph root node) :
       Encodes graph root (Node.asWritten node) := by
     cases encoded with
-    | value atom fields => exact .value atom fields.asWritten
+    | value atom mark fields => exact .value atom mark fields.asWritten
 
   theorem Graph.EncodesFields.asWritten {fields : List (String × Node T V)}
       (encoded : EncodesFields graph root type fields) :
@@ -179,10 +182,10 @@ mutual
     | cons field fields =>
         rcases field with ⟨name, child⟩
         cases encoded with
-        | cons found member childEncoded rest =>
+        | cons member childEncoded rest =>
             have childType : nodeTypeName (Node.asWritten child) = nodeTypeName child := by
               cases child <;> rfl
-            exact .cons found (by simpa [childType] using member)
+            exact .cons (by simpa [childType] using member)
               childEncoded.asWritten rest.asWritten
 end
 
@@ -192,7 +195,7 @@ mutual
     cases node with
     | value identity type label fields =>
         cases encoded with
-        | value atom fields => exact .value atom fields.of_asWritten
+        | value atom mark fields => exact .value atom mark fields.of_asWritten
 
   theorem Graph.EncodesFields.of_asWritten {fields : List (String × Node T V)}
       (encoded : EncodesFields graph root type (Node.asWrittenFields fields)) :
@@ -202,10 +205,10 @@ mutual
     | cons field fields =>
         rcases field with ⟨name, child⟩
         cases encoded with
-        | cons found member childEncoded rest =>
+        | cons member childEncoded rest =>
             have childType : nodeTypeName (Node.asWritten child) = nodeTypeName child := by
               cases child <;> rfl
-            exact .cons found (by simpa [childType] using member)
+            exact .cons (by simpa [childType] using member)
               childEncoded.of_asWritten rest.of_asWritten
 end
 
@@ -227,14 +230,14 @@ def CacheValid (meaning : T × V → Node T V) (pending : Pending T V)
 def BelowPending (meaning : T × V → Node T V) (pending : Pending T V) (depth : Nat) :=
   ∀ key root, (some key, root) ∈ pending → depth < Node.depth (meaning key)
 
-def beginNode (engine : Engine T V) (identity : Identity T V) (type label : String) :
+def beginNode (engine : Engine T V) (identity : Identity T V) (type : String) (label : Head) :
     Engine T V :=
   { engine.register identity (atomId engine.graph.nextId) with
     graph := (Graph.allocateAtom engine.graph type label).2 }
 
 omit [LawfulBEq T] [LawfulBEq V] in
 theorem addNode_fresh (engine : Engine T V) (identity : Identity T V)
-    (type label : String) (fields : List (String × Node T V))
+    (type : String) (label : Head) (fields : List (String × Node T V))
     (fresh : engine.find? identity = none) :
     engine.addNode (.value identity type label fields) =
       (atomId engine.graph.nextId,
@@ -257,14 +260,14 @@ theorem cache_mono {meaning : T × V → Node T V} {pending : Pending T V}
   · exact .inr ancestor
 
 theorem cache_begin {meaning : T × V → Node T V} {pending : Pending T V}
-    {engine : Engine T V} {identity : Identity T V} {type label : String}
-    {fields : List (String × Node T V)} (cache : CacheValid meaning pending engine) :
+    {engine : Engine T V} {identity : Identity T V} {type : String} {label : Head}
+    {fields : List (String × Node T V)} (valid : Graph.Valid engine.graph)
+    (cache : CacheValid meaning pending engine) :
     CacheValid meaning
       ((Node.key? (.value identity type label fields), atomId engine.graph.nextId) :: pending)
       (beginNode engine identity type label) := by
   intro key root found
-  have subgraph := Graph.Subgraph.allocateAtom
-    (graph := engine.graph) (type := type) (label := label)
+  obtain ⟨_, _, _, subgraph, size, _⟩ := valid.allocateAtom (type := type) (head := label)
   have old : engine.identities[key]? = some root →
       (Graph.Encodes (beginNode engine identity type label).graph root (meaning key) ∧
         Node.depth (meaning key) ≤
@@ -273,7 +276,9 @@ theorem cache_begin {meaning : T × V → Node T V} {pending : Pending T V}
     intro found
     rcases cache key root found with ⟨encoded, bound⟩ | ancestor
     · refine .inl ⟨encoded.mono subgraph, ?_⟩
-      simpa [beginNode, Graph.allocateAtom, Graph.addAtom, Graph.freshId] using bound
+      change (beginNode engine identity type label).graph.atoms.size = _ at size
+      rw [size]
+      omega
     · exact .inr ancestor
   cases identity with
   | asWritten =>
@@ -336,19 +341,15 @@ mutual
             let root := atomId engine.graph.nextId
             let start := beginNode engine identity type label
             let stack := (Node.key? (.value identity type label fields), root) :: pending
-            have allocation := valid.allocateAtom (type := type) (label := label)
-            have startValid : Graph.Valid start.graph := allocation.1
-            have rootMem : { id := root, type, label } ∈ start.graph.atoms.toList :=
-              allocation.2.1
-            have sizeStart : start.graph.atoms.size = engine.graph.atoms.size + 1 :=
-              allocation.2.2.2.2
-            have subgraphStart : Graph.Subgraph engine.graph start.graph :=
-              Graph.Subgraph.allocateAtom
-            have cacheStart : CacheValid meaning stack start := cache_begin cache
+            obtain ⟨startValid, rootMem, mark, subgraphStart, sizeStart, free, preserve⟩ :=
+              valid.allocateAtom (type := type) (head := label)
+            change { id := root, type, label := label.label } ∈ start.graph.atoms.toList at rootMem
+            change Graph.Valid start.graph at startValid
+            change Graph.Subgraph engine.graph start.graph at subgraphStart
+            change start.graph.atoms.size = _ at sizeStart
+            have cacheStart : CacheValid meaning stack start := cache_begin valid cache
             have fieldsFree : ∀ name ∈ fields.map Prod.fst,
-                Graph.FieldFree start.graph root (fieldRelationId type name) := by
-              intro name _
-              exact valid.allocateAtom_ownerFree (fieldRelationId type name)
+                Graph.FieldFree start.graph root (fieldRelationId type name) := fun name _ => free name
             have belowFields : BelowPending meaning stack (Node.depthFields fields) := by
               intro key id ancestor
               rcases List.mem_cons.mp ancestor with same | ancestor
@@ -372,7 +373,8 @@ mutual
             let after := start.addFields root type fields
             dsimp only [after, root, start, stack] at *
             have encoded : Graph.Encodes after.graph root (.value identity type label fields) :=
-              .value (subgraphFields.1 _ rootMem) encodedFields
+              .value (subgraphFields.1 _ rootMem)
+                (subgraphFields.marks _ _ _ ⟨_, rootMem, rfl⟩ mark) encodedFields
             have depthBound : Node.depth (.value identity type label fields) ≤
                 after.graph.atoms.size - pending.length := by
               dsimp only [after, root, start]
@@ -399,7 +401,7 @@ mutual
                 · exact .inr ancestor
             · intro oldOwner name oldHasId oldFree
               have oldFreeStart : Graph.FieldFree start.graph oldOwner name :=
-                oldFree.allocateAtom
+                preserve oldOwner name oldHasId oldFree
               apply preserveFields oldOwner name (subgraphStart.hasId oldHasId) oldFreeStart
               exact .inl (valid.oldId_ne_fresh oldHasId)
   termination_by Node.count node
@@ -482,12 +484,10 @@ mutual
           ⟨afterValid, restSubgraph, afterCache, restEncoded, restDepth, restSize, restPreserve⟩
         have edge := Graph.addField_contains afterChild.graph fieldName owner ownerType childRoot
           (nodeTypeName child)
-        rcases edge with ⟨edgeRelation, edgeFound, edgeMem⟩
-        rcases restSubgraph.2 _ edgeRelation _ edgeFound edgeMem with
-          ⟨afterRelation, afterFound, afterMem⟩
+        have afterMem := restSubgraph.tuples _ _ edge
         rw [Engine.addFields_cons, childRun]
         refine ⟨afterValid, childSubgraph.trans (fieldSubgraph.trans restSubgraph), afterCache,
-          .cons afterFound afterMem (childEncoded.mono (fieldSubgraph.trans restSubgraph))
+          .cons afterMem (childEncoded.mono (fieldSubgraph.trans restSubgraph))
             restEncoded, ?_, ?_, ?_⟩
         · change max (Node.depth child) (Node.depthFields fields) ≤
             (afterField.addFields owner ownerType fields).graph.atoms.size - pending.length
@@ -539,7 +539,7 @@ public theorem walk_sharing_represents [BEq T] [Hashable T] [BEq V] [Hashable V]
   simp only [List.length_nil, Nat.sub_zero] at depth
   exact Nat.le_trans depth (Nat.le_succ _)
 
-/-- Pairwise equality-reflection of reuse keys suffices for reconstruction after sharing. -/
+/-- Relationalization preserves the exposed structure when equal keys denote equal structures. -/
 public theorem walk_coherent_represents [BEq T] [Hashable T] [BEq V] [Hashable V]
     [LawfulBEq T] [LawfulBEq V] (node : Node T V)
     (wellFormed : Node.WellFormed node) (coherent : Node.Coherent node) :

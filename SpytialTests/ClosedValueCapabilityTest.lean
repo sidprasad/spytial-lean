@@ -45,7 +45,21 @@ public structure Entry where
   count : Nat
   deriving Repr, SpytialIdentity, SpytialReify, LosslessIdentity
 
--- A quantified theorem, not a finite collection of successful examples.
+-- Lists of records exercise both literal rules and recursive and single-constructor types.
+local instance : LosslessIdentity (List Entry) := by spytial_lossless
+
+example (xs : List Entry) : reify (Structural.relationalizeCandidate xs) = .ok xs :=
+  reify_of_structurallyRepresents (Structural.relationalizeCandidate_represents xs)
+
+-- The forward theorem alone determines the constructor at the root, before decoding.
+example (x : Entry) (xs : List Entry) :
+    let d := Structural.relationalizeCandidate (x :: xs)
+    d.data.constructorAt d.root "List" = .ok (constructorRelationId "List.cons") := by
+  have h := Structural.relationalizeCandidate_represents (x :: xs)
+  simp only [StructurallyRepresents, structurallyRepresents, StructuralReification.representsAt,
+    instSpytialReifyList_representsAt] at h
+  exact (JsonDataInstance.constructorRepresents_iff.mp h).1
+
 public theorem list_inspection (inspect : List Nat → String) (xs : List Nat) :
     (reify (Structural.relationalizeCandidate xs)).map inspect = Except.ok (inspect xs) :=
   Structural.inspect_reify_relationalize_of_lossless inspect xs

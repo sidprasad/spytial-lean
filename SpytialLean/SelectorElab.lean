@@ -108,6 +108,7 @@ meta def SelScope.ofType (root : Name) (seeds : Array Name := #[]) : MetaM SelSc
     | some ts =>
       for c in ts.ctors do
         scope := { scope with ctorLabels := scope.ctorLabels.insert c.ctorShort c.ctorName }
+        scope := scope.addRelation (constructorRelationName (shortName t) c.ctorShort) t (some 1)
         for f in c.fields do
           unless f.isProofLike do
             scope := scope.addRelation f.relName t f.arity?

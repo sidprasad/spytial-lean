@@ -89,7 +89,7 @@ private theorem natOfKey_ofNat (n : Nat) : natOfKey (.ofNat n) = n := by
 private noncomputable def pairMeaning (value : Pair)
     (key : IdentityKey × IdentityKey) : Node IdentityKey IdentityKey :=
   if key.1 == natTypeKey then
-    .value .asWritten "Nat" (natOfKey key.2).repr []
+    .value .asWritten "Nat" (.literal (natOfKey key.2).repr) []
   else StructuralEncoding.Node.asWritten (StructuralExposure.nodeOf value)
 
 private theorem nat_sound (value : Pair) (n : Nat) :
@@ -109,7 +109,7 @@ private theorem pair_sound (value : Pair) :
   · intro key found
     change StructuralEncoding.Node.key?
       (.value (valueIdentity (IdentityKey.ofString "StructuralSharingTest.Pair") (Pair.mk left right))
-        "Pair" "mk" _) = some key at found
+        "Pair" (.ctor "mk" "StructuralSharingTest.Pair.mk") _) = some key at found
     cases selected : ValueIdentity.key? (Pair.mk left right) with
     | none => simp [valueIdentity, selected, StructuralEncoding.Node.key?] at found
     | some valueKey =>
@@ -141,8 +141,8 @@ public inductive TreeKey where
   deriving BEq, ReflBEq, LawfulBEq, Hashable
 
 public def treeNode : TreeKey → Node Unit TreeKey
-  | .tip n => .value (.keyed () (.tip n)) "Tree" n.repr []
-  | .fork left right => .value (.keyed () (.fork left right)) "Tree" "fork"
+  | .tip n => .value (.keyed () (.tip n)) "Tree" (.literal n.repr) []
+  | .fork left right => .value (.keyed () (.fork left right)) "Tree" (.ctor "fork" "Tree.fork")
       [("left", treeNode left), ("right", treeNode right)]
 
 private theorem tree_wellFormed (tree : TreeKey) :
@@ -183,9 +183,9 @@ public theorem recursive_sharing_preserves (tree : TreeKey) :
   unless axioms.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
     throwError "recursive sharing theorem contains unexpected axioms: {axioms}"
 
-private def badLeaf : Node Unit Nat := .value (.keyed () 0) "T" "leaf" []
+private def badLeaf : Node Unit Nat := .value (.keyed () 0) "T" (.ctor "leaf" "T.leaf") []
 private def badParent : Node Unit Nat :=
-  .value (.keyed () 0) "T" "parent" [("child", badLeaf)]
+  .value (.keyed () 0) "T" (.ctor "parent" "T.parent") [("child", badLeaf)]
 
 -- Reusing an unfinished ancestor is precisely the kind of policy excluded by coherence.
 example : ¬ StructuralEncoding.Node.Coherent badParent := by
