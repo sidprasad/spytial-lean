@@ -494,6 +494,42 @@ example {α : Type u} (β : α → Type v) (value : Nat) (h : FamilyTagged β va
   show_datum_rows spytial.datum value
   trivial
 
+section PredicateOperands
+
+-- As in ProofWidgets.Demos.Venn, sets are predicates. Keep the same root
+-- before and after naming the intermediate set, with no direct A-to-B edge.
+local instance : HasSubset (Nat → Prop) := ⟨fun A B => ∀ n, A n → B n⟩
+
+/--
+info: Subset(A, ¿M?)
+Subset(¿M?, B)
+---
+info: Subset(A, M)
+Subset(M, B)
+-/
+#guard_msgs in
+example (A B : Nat → Prop) (h : ∃ M, A ⊆ M ∧ M ⊆ B) : A ⊆ B := by
+  show_datum_rows spytial.datum A
+  obtain ⟨M, h₁, h₂⟩ := h
+  show_datum_rows spytial.datum A
+  exact fun n hn => h₂ n (h₁ n hn)
+
+/-- info: A : Nat → Prop (isolated) -/
+#guard_msgs in
+example (A B : Nat → Prop) (_h : A ⊆ B ∨ B ⊆ A) : True := by
+  show_datum_rows spytial.datum A
+  trivial
+
+-- A relation parameter like step in Demos.Confluence still contributes no column.
+/-- info: Steps(x, y) -/
+#guard_msgs in
+example (Steps : (Nat → Nat → Prop) → Nat → Nat → Prop)
+    (step : Nat → Nat → Prop) (x y : Nat) (_h : Steps step x y) : True := by
+  show_datum_rows spytial.datum x
+  trivial
+
+end PredicateOperands
+
 -- Two predicates sharing a short name retain their separate identities and all tuples.
 namespace ArityFoo
 inductive Adj : Nat → Nat → Prop where
