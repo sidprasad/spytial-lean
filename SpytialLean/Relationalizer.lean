@@ -833,13 +833,26 @@ private meta def decideProp? (p : Expr) : MetaM (Option Bool) := do
     | _ => evalBool? (← mkAppOptM ``Decidable.decide #[some p, some inst])
   catch _ => return none
 
+/-- A predicate can fill a data position. In `A ⊆ B`, the declared operands
+    have type `α`, which happens to be instantiated with a set type. In
+    `Steps step a b`, the declared type of `step` is itself a relation.
+    Inspect the binder before substitution to distinguish the two. -/
+private meta def isPolymorphicOperand (head : Expr) (index : Nat) : MetaM Bool := do
+  forallBoundedTelescope (← inferType head) (some (index + 1)) fun params _ => do
+    let some param := params[index]? | return false
+    let decl ← param.fvarId!.getDecl
+    return decl.binderInfo.isExplicit && params.contains decl.type
+
 /-- Whether an application argument is elaboration-only: a proof, a type or
     type family, or a typeclass instance. -/
-private meta def isElaborationArgument (argument : Expr) : MetaM Bool := do
+private meta def isElaborationArgument (app : Expr) (index : Nat) (argument : Expr) : MetaM Bool := do
   let type ← inferType argument
   if ← isProofLikeType type then return true
   if (← Meta.isClass? type).isSome then return true
-  forallTelescopeReducing type fun _ result => return result.isSort
+  forallTelescopeReducing type fun params result => do
+    if !params.isEmpty && result.isProp && (← isProp app) then
+      return !(← isPolymorphicOperand app.getAppFn index)
+    return result.isSort
 
 /-- The positions of application arguments that carry data. Besides removing
     elaboration-only arguments, omit an implicit argument when the type of a
@@ -847,7 +860,7 @@ private meta def isElaborationArgument (argument : Expr) : MetaM Bool := do
     column because dropping it could identify distinct applications. -/
 private meta def dataArgumentIndexesOf (e : Expr) : MetaM (Array Nat) := do
   let arguments := e.getAppArgs
-  let elaborationArguments ← arguments.mapM isElaborationArgument
+  let elaborationArguments ← arguments.mapIdxM (isElaborationArgument e)
   let parameterInfo? ← try
     pure (some (← getFunInfoNArgs e.getAppFn arguments.size).paramInfo)
   catch _ => pure none
