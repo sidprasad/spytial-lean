@@ -359,24 +359,55 @@ public theorem graphTuple_holds_iff (sem : Semantics World L base context)
   simp only [graphHolds, Arguments.init_append_singleton,
     Arguments.last_append_singleton, denote]
 
+/-!
+A proof may justify one exposure in a context that contains other, unused facts. To
+isolate the role of that proof we first fix an assignment. It suffices that the root
+denotes the exposed term at *this* assignment.
+-/
+
 mutual
+public theorem walkFrom_holds (sem : Semantics World L base context)
+    (w : World) (h : context w) :
+    ∀ {sort : Ty} (term : Term L sort) (root : Atom context sem.model sort),
+      root w h = sem.denote term w h →
+      ∀ t, t ∈ (sem.walkFrom term root).tuples → t.Holds w h
+  | _, .var _, _, _, _, member => False.elim member
+  | _, .op _ _, _, _, _, member => False.elim member
+  | _, .con c args, root, denotes, t, member => by
+    rcases member with empty | field
+    · exact False.elim empty
+    · exact sem.walkFields_holds w h c 0 root args ⟨_, denotes, .zero⟩ t field
+
+public theorem walkFields_holds (sem : Semantics World L base context)
+    (w : World) (h : context w) (c : L.Constructor) :
+    ∀ (pos : Nat) (owner : Atom context sem.model (L.result c)) {sorts : List Ty}
+      (args : Arguments (Term L) sorts),
+      (∃ full : Arguments sem.Carrier (L.binders c), owner w h = sem.constructor c full ∧
+        Arguments.IsDrop pos full (sem.denoteArgs args w h)) →
+      ∀ t, t ∈ (sem.walkFields c pos owner args).tuples → t.Holds w h
+  | _, _, _, .nil, _, _, member => False.elim member
+  | pos, owner, _, .cons head tail, owns, t, member => by
+    obtain ⟨full, owns, drop⟩ := owns
+    simp only [walkFields, Instance.union, FiniteSet.mem_union] at member
+    rcases member with here | there
+    · split at here
+      · simp only [Instance.ofTuple, FiniteSet.mem_union, FiniteSet.mem_singleton] at here
+        rcases here with rfl | inner
+        · exact sem.fieldTuple_holds full owns (Arguments.IsDrop.at drop)
+        · exact sem.walkFrom_holds w h head (sem.denote head) rfl t inner
+      · exact False.elim here
+    · exact sem.walkFields_holds w h c (pos + 1) owner tail
+        ⟨full, owns, Arguments.IsDrop.tail drop⟩ t there
+end
+
 /-- Every field tuple of the walk holds, provided the root denotes the term. -/
 public theorem walkFrom_sound (sem : Semantics World L base context) :
     ∀ {sort : Ty} (term : Term L sort) (root : Atom context sem.model sort),
       (∀ world (compatible : context world),
         root world compatible = sem.denote term world compatible) →
-      (sem.walkFrom term root).Sound
-  | _, .var _, root, _ => by
-      simp only [walkFrom]
-      exact Instance.sound_ofAtom root
-  | _, .con C args, root, denotes => by
-      simp only [walkFrom]
-      refine Instance.sound_union (Instance.sound_ofAtom root)
-        (sem.walkFields_sound C 0 root args fun world compatible => ?_)
-      exact ⟨sem.denoteArgs args world compatible, denotes world compatible, .zero⟩
-  | _, .op _ _, root, _ => by
-      simp only [walkFrom]
-      exact Instance.sound_ofAtom root
+      (sem.walkFrom term root).Sound :=
+  fun term root denotes t member w h => sem.walkFrom_holds w h term root (denotes w h) t member
+
 /-- Every field tuple of the argument walk holds, provided the owner denotes `C` applied to a
 list of which the remaining arguments are the suffix at `position`. -/
 public theorem walkFields_sound (sem : Semantics World L base context) (C : L.Constructor) :
@@ -385,24 +416,9 @@ public theorem walkFields_sound (sem : Semantics World L base context) (C : L.Co
       (∀ world (compatible : context world), ∃ full : Arguments sem.Carrier (L.binders C),
         owner world compatible = sem.constructor C full ∧
           Arguments.IsDrop position full (sem.denoteArgs args world compatible)) →
-      (sem.walkFields C position owner args).Sound
-  | _, _, _, .nil, _ => by
-      simp only [walkFields]
-      exact Instance.sound_empty
-  | position, owner, _, .cons head tail, owns => by
-      simp only [walkFields]
-      refine Instance.sound_union ?_ (sem.walkFields_sound C (position + 1) owner tail ?_)
-      · split
-        · refine Instance.sound_union (Instance.sound_ofTuple _ ?_)
-            (sem.walkFrom_sound head (sem.denote head) fun _ _ => rfl)
-          intro world compatible
-          obtain ⟨full, owns, drop⟩ := owns world compatible
-          exact sem.fieldTuple_holds full owns (Arguments.IsDrop.at drop)
-        · exact Instance.sound_empty
-      · intro world compatible
-        obtain ⟨full, owns, drop⟩ := owns world compatible
-        exact ⟨full, owns, Arguments.IsDrop.tail drop⟩
-end
+      (sem.walkFields C position owner args).Sound :=
+  fun pos owner {_} args owns t member w h =>
+    sem.walkFields_holds w h C pos owner args (owns w h) t member
 
 mutual
 /-- Every tuple emitted by the walk is a field tuple at a `data` position. The walk is therefore

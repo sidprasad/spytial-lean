@@ -1,6 +1,6 @@
 module
 
-public import SpytialLeanInspectionSemantics.Inspection
+public import SpytialLeanInspectionSemantics.Provenance
 
 public section
 
@@ -230,26 +230,21 @@ public theorem inspect_sound
     {expression : Term L sort} (plan : InspectionPlan sem program knowledge expression)
     (knowledgeSound : knowledge.Sound context) (implements : sem.Implements program) :
     (inspect sem program knowledge expression plan).Sound := by
-  apply Trace.sound_union (Trace.sound_ofAtom _)
-  apply Trace.sound_union
-  · apply Trace.sound_unions
-    intro trace present
-    obtain ⟨contribution, _, rfl⟩ := List.mem_map.mp present
-    exact contribution.trace_sound
-  · apply Trace.sound_union
-    · apply Trace.sound_unions
-      intro trace present
-      obtain ⟨contribution, _, rfl⟩ := List.mem_map.mp present
-      exact contribution.trace_sound implements
-    · apply Trace.sound_union
-      · apply Trace.sound_unions
-        intro trace present
-        obtain ⟨contribution, _, rfl⟩ := List.mem_map.mp present
-        exact contribution.trace_sound knowledgeSound implements
-      · apply Trace.sound_unions
-        intro trace present
-        obtain ⟨contribution, _, rfl⟩ := List.mem_map.mp present
-        exact contribution.trace_sound knowledgeSound
+  intro t reported w h
+  obtain ⟨o, origin⟩ := ((inspect sem program knowledge expression plan).tuplesHaveOrigins t).mp
+    reported
+  have support := reported_origin_support plan t implements origin
+  cases o with
+  | computation => exact support w h
+  | knowledge =>
+    obtain ⟨c, _, _, decoded⟩ := support
+    exact (decoded w h).mp (knowledgeSound c.known w h h)
+  | structural source =>
+    cases source with
+    | evaluation => exact support w h
+    | proof =>
+      obtain ⟨_, known, holds⟩ := support
+      exact holds w h (knowledgeSound known w h h)
 
 /--
 One existential proof produces one contextual atom satisfying both projected facts. A
