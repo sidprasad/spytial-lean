@@ -167,6 +167,8 @@ end
     (read : Ty → String → Except ReifyError Value) : Fields → Except ReifyError (List Value)
   | [] => .ok []
   | (name, t) :: fs => do
+    if name ∈ fs.map Prod.fst then
+      return ← reifyError s!"reify: repeated field '{name}' in constructor schema"
     let x ← d.decodeChildWith root name (read (t.getD self))
     return x :: (← readArgs d root self read fs)
 
@@ -190,22 +192,14 @@ end
 @[expose] def reify (τ : Ty) (datum : RootedJsonDataInstance) : Except ReifyError Value :=
   @SpytialLean.reify Value ⟨fun d a k => readAt d k τ a⟩ datum
 
-private theorem select_declared {name : String} {cs : Constructors} {fs : Fields}
-    (h : cs.lookup name = some fs) :
-    select cs (constructorRelationId name) = some (name, fs) := by
-  induction cs with
-  | nil => simp at h
-  | cons c cs ih =>
-    obtain ⟨other, fields⟩ := c
-    by_cases same : other = name
-    · subst other
-      simp [List.lookup] at h
-      simp [select, h]
-    · have ne : (name == other) = false := by simp [Ne.symm same]
-      simp [List.lookup, ne] at h
-      have diff : constructorRelationId other ≠ constructorRelationId name :=
-        fun eq => same ((String.append_right_inj _).mp eq)
-      simpa [select, diff] using ih h
+private theorem select_iff {name id : String} {cs : Constructors} {fs : Fields} :
+    select cs id = some (name, fs) ↔
+      constructorRelationId name = id ∧ cs.lookup name = some fs := by
+  by_cases eq : constructorRelationId name = id
+  · subst id
+    simp [select, List.find?_eq_some_iff_append, List.lookup_eq_some_iff,
+      constructorRelationId, ne_comm]
+  · simp [select, List.find?_eq_some_iff_append, eq]
 
 private theorem readCtor_iff {cs : Constructors} {name fs}
     (declared : List.lookup name cs = some fs)
@@ -218,7 +212,7 @@ private theorem readCtor_iff {cs : Constructors} {name fs}
   | ok id =>
     by_cases eq : id = constructorRelationId name
     · subst id
-      have declared := select_declared declared
+      have declared := select_iff.mpr ⟨rfl, declared⟩
       cases h : readArgs d a (.data type cs) (readAt d k) fs <;>
         simp [readAt, found, declared, h, Bind.bind, Except.bind, Pure.pure, Except.pure]
     · cases sel : select cs id with
@@ -228,24 +222,23 @@ private theorem readCtor_iff {cs : Constructors} {name fs}
         have different : other ≠ name := by
           intro same
           subst other
-          unfold select at sel
-          have foundId := List.find?_some sel
-          exact eq (eq_of_beq foundId).symm
+          exact eq (select_iff.mp sel).1.symm
         cases h : readArgs d a (.data type cs) (readAt d k) fields <;>
           simp [readAt, found, sel, eq, different, h, Bind.bind, Except.bind, Pure.pure,
             Except.pure]
 
-private theorem readCons_iff (d : JsonDataInstance) (a field : String) (self : Ty)
-    (t : Option Ty) (k : Nat) (fs : Fields) (x : Value) (xs : List Value) :
+private theorem readCons_iff {d : JsonDataInstance} {a field : String} {self : Ty}
+    {t : Option Ty} {k : Nat} {fs : Fields} {x : Value} {xs : List Value}
+    (fresh : field ∉ fs.map Prod.fst) :
     readArgs d a self (readAt d k) ((field, t) :: fs) = .ok (x :: xs) ↔
     (∃ b, d.child a field = .ok b ∧ readAt d k (t.getD self) b = .ok x) ∧
       readArgs d a self (readAt d k) fs = .ok xs := by
   cases edge : d.child a field with
-  | error => simp [readArgs, JsonDataInstance.decodeChildWith, edge, Bind.bind, Except.bind]
+  | error => simp [readArgs, fresh, JsonDataInstance.decodeChildWith, edge, Bind.bind, Except.bind]
   | ok b =>
     cases child : readAt d k (t.getD self) b <;>
       cases tail : readArgs d a self (readAt d k) fs <;>
-        simp [readArgs, JsonDataInstance.decodeChildWith, edge, child, tail,
+        simp [readArgs, fresh, JsonDataInstance.decodeChildWith, edge, child, tail,
           Bind.bind, Except.bind, Pure.pure, Except.pure]
 
 mutual
@@ -291,12 +284,75 @@ mutual
         (fun b _ => Node.representsAt d b k n) n) = true := by
     cases h with
     | nil => simp [readArgs]
-    | cons _ head tail =>
-      rw [readCons_iff, List.all_cons, Bool.and_eq_true, tail.read_iff]
+    | cons fresh head tail =>
+      rw [readCons_iff fresh, List.all_cons, Bool.and_eq_true, tail.read_iff]
       apply and_congr_left'
       simp only [head.read_iff, JsonDataInstance.childRepresentsWith]
       split <;> simp_all
 end
+
+private theorem readArgs_accepted {d : JsonDataInstance} {self : Ty} {a : String} {k : Nat}
+    (sound : ∀ {τ b x}, readAt d k τ b = .ok x → accepts τ x = true)
+    {fs : Fields} {xs : List Value} (read : readArgs d a self (readAt d k) fs = .ok xs) :
+    acceptsArgs self fs xs = true := by
+  induction fs generalizing xs with
+  | nil =>
+    simp [readArgs] at read
+    subst xs
+    rfl
+  | cons field fs ih =>
+    obtain ⟨name, ty⟩ := field
+    by_cases fresh : name ∈ fs.map Prod.fst
+    · simp [readArgs, fresh, reifyError] at read
+    cases edge : d.child a name with
+    | error => simp [readArgs, fresh, JsonDataInstance.decodeChildWith, edge, Bind.bind,
+        Except.bind] at read
+    | ok b =>
+      cases child : readAt d k (ty.getD self) b <;>
+        cases tail : readArgs d a self (readAt d k) fs <;>
+        simp [readArgs, fresh, JsonDataInstance.decodeChildWith, edge, child, tail, Bind.bind,
+          Except.bind, Pure.pure, Except.pure] at read
+      subst xs
+      simp [acceptsArgs, fresh, sound child, ih tail]
+
+/-- Successful reads always produce a well-typed value, even for a hand-written declaration
+or a datum that did not come from the walker. -/
+theorem readAt_accepted {d : JsonDataInstance} {k : Nat} {τ : Ty} {a : String} {v : Value}
+    (read : readAt d k τ a = .ok v) : accepts τ v = true := by
+  induction k generalizing τ a v with
+  | zero => simp [readAt, reifyError] at read
+  | succ k ih =>
+    cases τ with
+    | nat | string =>
+      simp only [readAt, Bind.bind, Except.bind, Pure.pure, Except.pure, reifyError] at read
+      split at read <;> try contradiction
+      split at read <;> try contradiction
+      split at read <;> cases read <;> rfl
+    | data type cs =>
+      simp only [readAt, Bind.bind, Except.bind, Pure.pure, Except.pure, reifyError] at read
+      split at read <;> try contradiction
+      split at read <;> try contradiction
+      rename_i id name fs found
+      split at read <;> try contradiction
+      rename_i xs args
+      cases read
+      simpa [accepts, (select_iff.mp found).2] using readArgs_accepted ih args
+
+/-- Exact characterization at any atom and fuel, with no prior typing premise. -/
+theorem readAt_iff {d : JsonDataInstance} {k : Nat} {τ : Ty} {a : String} {v : Value} :
+    readAt d k τ a = .ok v ↔ ∃ n, Typing τ v n ∧ Node.representsAt d a k n = true := by
+  constructor
+  · intro read
+    obtain ⟨n, typed⟩ := accepts_iff.mp (readAt_accepted read)
+    exact ⟨n, typed, (typed.read_iff d a k).mp read⟩
+  · rintro ⟨n, typed, represented⟩
+    exact (typed.read_iff d a k).mpr represented
+
+/-- A rooted read succeeds exactly when the datum represents a derivation of that value. -/
+theorem reify_iff {τ : Ty} {d : RootedJsonDataInstance} {v : Value} :
+    reify τ d = .ok v ↔
+      ∃ n, Typing τ v n ∧ Node.representsAt d.data d.root (d.data.atoms.size + 1) n = true :=
+  readAt_iff
 
 /-- Reconstruction for every derivation in the fragment, with the selected sharing policy.
 There are no assumptions about a Lean type class, output check or successful decoding. -/
@@ -309,6 +365,17 @@ theorem HasType.reconstructible {v τ} (h : HasType v τ) :
     ∃ n, Typing τ v n ∧ reify τ (walk (Node.asWritten n)) = .ok v := by
   obtain ⟨n, typed⟩ := h
   exact ⟨n, typed, (typed.read_iff _ _ _).mpr (walk_asWritten_represents n typed.wellFormed)⟩
+
+/-- The source grammar describes exactly the range of successful reads. -/
+theorem hasType_iff_reifiable {τ : Ty} {v : Value} :
+    HasType v τ ↔ ∃ d, reify τ d = .ok v := by
+  constructor
+  · intro h
+    obtain ⟨_, _, read⟩ := h.reconstructible
+    exact ⟨_, read⟩
+  · rintro ⟨d, read⟩
+    obtain ⟨n, typed, _⟩ := reify_iff.mp read
+    exact ⟨n, typed⟩
 
 section LeanValues
 
