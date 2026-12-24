@@ -53,6 +53,8 @@ No uniqueness requirement on display names enters these proofs.
 [Evidence and context preparation](docs/evidence.md) describes the preparation,
 normalization, proof-export, and interpretation boundaries shared by functions and
 theorems. Whole-value commands keep the structural computation path.
+[What can we conclude from an inspection?](metatheory/README.md) connects the
+soundness and reconstruction claims to the Lean proofs.
 
 ## Structural reconstruction
 
@@ -60,8 +62,9 @@ The [value rules](SpytialLean/ValueFragment.lean) cover `Nat`, `String` and
 finite constructor applications, including structures. A field has an already
 described type or is a direct recursive occurrence at unchanged parameters.
 `ValueFragment.accepts_iff` characterizes membership independently of any
-decoder. The [reconstruction proof](metatheory/SpytialLeanInspectionSemantics.lean)
-proceeds by induction on these rules.
+decoder. The [reconstruction proof](SpytialLean/ValueFragment.lean)
+proceeds by induction on these rules. `ValueFragment.reify_iff` characterizes
+successful reads even when the datum came from elsewhere.
 
 `Bool`, `PUnit`, `Int`, `Option`, `Prod`, `Sum` and `List` use the constructor
 rule. `Fin n` and decidable subtypes have separate instances that rebuild

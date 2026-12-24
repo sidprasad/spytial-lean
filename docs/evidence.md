@@ -144,7 +144,8 @@ A search budget can leave true facts undiscovered. In the inspection model, ever
 reported tuple holds under every assignment satisfying the local hypotheses, provided
 the retained facts follow from those hypotheses and the evaluation rules preserve
 meaning. Regression tests cover the adapter's proof export, witness sharing, exclusion,
-and search bounds. [Inspection soundness and value reification](../metatheory/SpytialLeanInspectionSemantics.lean)
+and search bounds. The [metatheory](../metatheory/README.md) explains which
+inferences remain sound when the inspection is partial.
 
 ## Why the adapter remains
 
