@@ -115,8 +115,8 @@ public theorem Instance.Sound.query {d : Instance Γ M} (sound : d.Sound)
   simp only [Arguments.map_pair] at holds
   exact holds
 
-/-- A path of observed inclusions proves inclusion between its endpoints. More generally,
-this works for any symbol whose interpretation is transitive in the world in question. -/
+/-- Transitivity lets us conclude that the relation itself holds between the endpoints
+of an observed path. Without it, we can still conclude reachability. -/
 public theorem Instance.Sound.path {d : Instance Γ M} (sound : d.Sound)
     (r : σ.Relation) (cols : σ.columns r = [a, a]) {s t : d.Node a}
     (path : Relation.TransGen (d.edges r cols) s t)

@@ -6,27 +6,22 @@ public import SpytialLeanInspectionSemantics.Trace
 public section
 
 /-!
-# Inspection by computation and proof
+# Inspection by computation and deduction
 
-The selected term and every value exposed from it are typed semantic atoms. A constructor-headed
-representation of the term is exposed in one of two genuinely different ways:
+Which term do we walk? We can evaluate the selected term `e` itself. We can also
+use a proof that `e` equals a representation `r` and evaluate `r`. In the latter
+case we need no evaluation of `e`.
 
 ```text
-e -->op v
-------------------------------- EXPOSE-EVAL
-Gamma ; K |-expose e => v @ eval
-
-(e = v, pi) in K
------------------------------------ EXPOSE-PROOF
-Gamma ; K |-expose e => v @ proof pi
+         e ⇓ v                    (e = r) ∈ K     r ⇓ v
+   ───────────────────           ──────────────────────
+   Γ, K ⊢ e ⇒ v @ eval           Γ, K ⊢ e ⇒ v @ proof
 ```
 
-`Exposes` is the judgment. The first rule uses the operational semantics `Eval`; the second reads
-an equality from checked context preparation knowledge and evaluates the proof-supplied representation before
-walking it. Both therefore run the same defined structural walk over an evaluated residual,
-rooted at the atom for `e`, and record the exposure in the trace.
-
-The proof `pi` is not modelled: knowledge soundness stands in for it.
+Here `⇓` is `Eval` and `⇒` is `Exposes`. In both cases we walk the residual `v`
+with the denotation of `e` as its root. The second rule needs a justification
+for using that root. This is where we use the soundness of the retained facts
+in `K`. We leave the choice of proofs to the producer of `K`.
 -/
 
 namespace SpytialLean.Semantics
@@ -40,7 +35,7 @@ universe u v w x
     (left right : Atom context model sort) : Prop :=
   ∀ world (compatible : context world), left world compatible = right world compatible
 
-/-- Contextual equality represented as an context preparation fact. -/
+/-- Contextual equality represented as a retained fact. -/
 @[expose] public def equalityFact {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} {sort : Ty}
@@ -65,18 +60,9 @@ public inductive Exposes {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
       Exposes sem program knowledge expression value .proof
 
 /--
-The inspection judgment. It contains only the rules needed by the central claim:
-
-* retain an opaque term as an atom;
-* walk structure exposed by evaluation or proof, keeping the exposure in the trace;
-* retain evaluated points of owned operation graphs;
-* decode a supported checked proposition to a tuple; and
-* combine independently justified observations.
-
-The judgment records how each reported observation is justified. It does not say that an
-observation is about `expression`: `proved` accepts any supported checked proposition in
-`knowledge`, and `combine` accepts any two justified traces. Relevance to the selected expression
-is the finite producer's responsibility.
+A derivation may combine observations from computation and deduction in any order.
+Each observation must be justified. Which justified observations are relevant to the
+selected expression? We leave that choice to the producer of the finite plan.
 -/
 public inductive Inspection {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
