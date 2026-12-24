@@ -21,27 +21,6 @@ open RelationalizerCore
 @[expose] public def fieldAt? (node : Node T V) (path : List String) : Option (Node T V) :=
   path.foldlM (fun parent name => (fields parent).lookup name) node
 
-/-- A structural node exposes its literal or constructor and one edge per field. -/
-public theorem representsAt_succ_iff {datum : JsonDataInstance} {root : String} {fuel : Nat}
-    {identity : Identity T V} {type : String} {head : Head} {children : List (String × Node T V)} :
-    representsAt datum root (fuel + 1) (.value identity type head children) = true ↔
-      headRepresents datum root type head true = true ∧
-      ∀ field ∈ children, ∃ id, datum.child root field.1 = .ok id ∧
-        representsAt datum id fuel field.2 = true := by
-  have child_iff (field : String × Node T V) :
-      datum.childRepresentsWith root field.1 (fun id _ => representsAt datum id fuel field.2)
-          field.2 = true ↔
-        ∃ id, datum.child root field.1 = .ok id ∧ representsAt datum id fuel field.2 = true := by
-    unfold JsonDataInstance.childRepresentsWith
-    cases datum.child root field.1 <;> simp
-  cases head with
-  | literal =>
-    cases found : datum.expectAtom root type <;>
-      simp [representsAt, headRepresents, found, List.all_eq_true, child_iff]
-  | ctor =>
-    simp [representsAt, headRepresents, JsonDataInstance.constructorRepresents_iff,
-      List.all_eq_true, child_iff]
-
 private theorem followFields_represents {datum : JsonDataInstance} {node target : Node T V}
     {path : List String} {root : String} {fuel : Nat}
     (atPath : fieldAt? node path = some target)

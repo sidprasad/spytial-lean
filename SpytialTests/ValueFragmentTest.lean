@@ -112,6 +112,10 @@ private def shared := Structural.relationalizeCandidate (7, 7)
 
 #guard shared.data.atoms.size == 2
 #guard (ValueFragment.reify pair shared).isOk
+-- The two paths can share the child. Each needs exactly two levels of recursion.
+#guard !(readAt shared.data 1 pair shared.root).isOk
+#guard (readAt shared.data 2 pair shared.root).isOk
+#guard (readAt shared.data 12 pair shared.root).isOk
 #guard !(ValueFragment.reify repeated shared).isOk
 #guard !(ValueFragment.reify repeated (Structural.relationalizeCandidate (7, 8))).isOk
 #guard !(ValueFragment.reify (.data "List"
@@ -130,6 +134,7 @@ end
 #eval show Lean.MetaM Unit from do
   for name in #[``ValueFragment.accepts_iff, ``ValueFragment.reconstruction,
       ``ValueFragment.Typing.read_iff, ``ValueFragment.readAt_iff,
+      ``ValueFragment.Typing.readAt_iff_depth, ``StructuralEncoding.Node.representsAt_iff_depth,
       ``ValueFragment.reify_iff, ``ValueFragment.hasType_iff_reifiable,
       ``ValueFragment.HasType.reconstructible, ``FirstOrder.reconstruction] do
     let axioms ← Lean.collectAxioms name

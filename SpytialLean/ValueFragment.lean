@@ -162,7 +162,8 @@ mutual
       exact ⟨by simp [names], by simpa only [names] using fresh, head.wellFormed, wf⟩
 end
 
-/-- Read a constructor's arguments in declaration order, following each named field. -/
+/-- We follow each field by name. Reading a repeated name twice would invent an
+argument that the source typing rules could never have admitted. -/
 @[expose] def readArgs (d : JsonDataInstance) (root : String) (self : Ty)
     (read : Ty → String → Except ReifyError Value) : Fields → Except ReifyError (List Value)
   | [] => .ok []
@@ -315,6 +316,15 @@ private theorem readArgs_accepted {d : JsonDataInstance} {self : Ty} {a : String
       subst xs
       simp [acceptsArgs, fresh, sound child, ih tail]
 
+/-!
+## What did we learn if reification succeeded?
+
+The round trip starts with a value and tells us that we can get it back. When
+reading a datum we do not have that value in hand. In particular, we cannot start
+the proof with a typing derivation for it. We recover the derivation from the read
+itself, then use `Typing.read_iff` to say exactly what the datum had to contain.
+-/
+
 /-- Successful reads always produce a well-typed value, even for a hand-written declaration
 or a datum that did not come from the walker. -/
 theorem readAt_accepted {d : JsonDataInstance} {k : Nat} {τ : Ty} {a : String} {v : Value}
@@ -354,6 +364,13 @@ theorem reify_iff {τ : Ty} {d : RootedJsonDataInstance} {v : Value} :
       ∃ n, Typing τ v n ∧ Node.representsAt d.data d.root (d.data.atoms.size + 1) n = true :=
   readAt_iff
 
+/-- How deep must the decoder go? On any representation of this value, it succeeds
+precisely when it can follow a longest field path down to and including its leaf. -/
+theorem Typing.readAt_iff_depth {τ v n} (h : Typing τ v n) {d : JsonDataInstance}
+    {a : String} {k : Nat} (read : readAt d k τ a = .ok v) (m : Nat) :
+    readAt d m τ a = .ok v ↔ Node.depth n ≤ m :=
+  (h.read_iff d a m).trans (Node.representsAt_iff_depth ((h.read_iff d a k).mp read) m)
+
 /-- Reconstruction for every derivation in the fragment, with the selected sharing policy.
 There are no assumptions about a Lean type class, output check or successful decoding. -/
 theorem reconstruction {τ v n} (h : Typing τ v n) (sharing : Node.Coherent n) :
@@ -383,7 +400,7 @@ variable {α : Type u} [SpytialReify α] [StructuralReification α] [ValueIdenti
   [StructuralExposure α]
 
 /-- Transfer a successful fragment reading to the registered Lean decoder on the very same
-datum. The decoder may also accept other spellings, e.g. leading zeroes on a natural. -/
+datum. The registered decoder may also accept other spellings. -/
 theorem Typing.reify_lean {τ v} {x : α} (h : Typing τ v (StructuralExposure.nodeOf x))
     {d : RootedJsonDataInstance} (read : reify τ d = .ok v) :
     SpytialLean.reify d = .ok x :=
