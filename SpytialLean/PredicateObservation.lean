@@ -12,6 +12,13 @@ fixed, and only its remaining arguments become columns. -/
 public meta def predicateObservationName (predicate : Expr) : MetaM String := do
   return (← ppExpr predicate).pretty
 
+/-- Captures with the same pretty-printed name can be different local declarations. -/
+public meta def predicateObservationId (predicate : Expr) (types : Array String)
+    (index : Nat) (name : String) : MetaM String := do
+  let headId ← headRelationId predicate.getAppFn types
+  if (← dataArgsOf predicate).isEmpty then return headId
+  return s!"{headId}:observed:{index}:{name}"
+
 private meta def predicateConstructors (predicate : Expr) : MetaM (List Name) := do
   forallTelescopeReducing (← inferType predicate) fun args _ => do
     let claim ← whnf (mkAppN predicate args)
@@ -53,10 +60,7 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let columns ← kind.domains.mapM (predicateColumn ctx prepared)
       let types ← kind.domains.mapM sigOfType
       let name ← predicateObservationName predicate
-      let headId ← headRelationId predicate.getAppFn types
-      let captures ← dataArgsOf predicate
-      -- Captures with the same pretty-printed name can be different local declarations.
-      let id := if captures.isEmpty then headId else s!"{headId}:observed:{index}:{name}"
+      let id ← predicateObservationId predicate types index name
       let existing := data.relations.findIdx? (·.id == id)
       let relation : JsonRelation := match existing with
         | some i => { data.relations[i]! with name }

@@ -845,7 +845,7 @@ private meta def isElaborationArgument (argument : Expr) : MetaM Bool := do
     elaboration-only arguments, omit an implicit argument when the type of a
     retained argument determines it. Independent implicit data remains a graph
     column because dropping it could identify distinct applications. -/
-private meta def dataArgumentIndexesOf (e : Expr) : MetaM (Array Nat) := do
+public meta def dataArgumentIndexesOf (e : Expr) : MetaM (Array Nat) := do
   let arguments := e.getAppArgs
   let elaborationArguments ← arguments.mapM isElaborationArgument
   let parameterInfo? ← try
@@ -962,16 +962,21 @@ private meta def observationAt (observation argument value : Expr) : Expr :=
 
 /-- Find the explicit argument introduced by a unary observation template.
     Taking the last explicit argument also supports partially applied observers. -/
-private meta def observationArgument? (observation : Expr) : MetaM (Option Expr) := do
+public meta def observationArgumentIndex? (observation : Expr) : MetaM (Option Nat) := do
   let arguments := observation.getAppArgs
   let parameterInfo := (← getFunInfoNArgs observation.getAppFn arguments.size).paramInfo
-  let mut argument? := none
-  for (argument, info) in arguments.zip parameterInfo do
-    if info.isExplicit then argument? := some argument
-  let some argument := argument? | return none
+  let mut position? := none
+  for (info, i) in parameterInfo.zipIdx do
+    if info.isExplicit then position? := some i
+  let some i := position? | return none
+  let some argument := arguments[i]? | return none
   if ← isProofArg argument then return none
   if (← Meta.isClass? (← inferType argument)).isSome then return none
-  return some argument
+  return some i
+
+private meta def observationArgument? (observation : Expr) : MetaM (Option Expr) := do
+  let some i ← observationArgumentIndex? observation | return none
+  return observation.getAppArgs[i]?
 
 /-- Freshen an observation template for one value, then use the value's type to
     instantiate the observer's implicit arguments and universe levels. -/
@@ -988,7 +993,8 @@ private meta def instantiateObservationAt? (observation value : Expr) : MetaM (O
       if templateMVars.any fun mvar => remainingMVars.contains mvar.mvarId! then return none
       return some application
 
-private meta def observationApplications (observations values : Array Expr) :
+/-- Specialize each unary observer to the represented values it accepts. -/
+public meta def observationApplications (observations values : Array Expr) :
     MetaM (Array Expr) := do
   let mut applications := #[]
   for observation in observations do

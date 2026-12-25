@@ -13,6 +13,7 @@ public meta import SpytialLean.Relationalizer
 public meta import SpytialLean.Reify
 public meta import SpytialLean.CounterfactualContext
 public meta import SpytialLean.InContext
+public meta import SpytialLean.CertifyInspection
 public meta import SpytialLean.LeanSelector
 public meta import SpytialLean.LocalSpec
 public meta import SpytialLean.Widget
@@ -114,14 +115,18 @@ private meta def elabRelationalized (t : Syntax) (cfg : WalkConfig := {})
     TermElabM (Expr × Observations × RootedJsonDataInstance × Provenance × SelectorEvidence) := do
   let e ← elabTermInstantiated t
   let observations ← resolveObservationTerms observerSyntaxes
-  if observations.predicates.isEmpty then
-    let (datum, prov, evidence) ← Reify.relationalizeWithEvidence e cfg observations.functions
-    return (e, observations, datum, prov, evidence)
-  let (datum, prov, evidence) ← relationalizeRootedWithEvidence e cfg observations.functions
-  let (data, evidence) ← observePredicates ⟨e, datum.data, prov, evidence, datum.root⟩
-    observations.predicates
-  let datum := { datum with data }
-  Reify.certifyReificationIfRequested e datum
+  let (datum, prov, evidence) ← if observations.predicates.isEmpty then
+    Reify.relationalizeWithEvidence e cfg observations.functions
+  else do
+    let (datum, prov, evidence) ← relationalizeRootedWithEvidence e cfg observations.functions
+    let (data, evidence) ← observePredicates ⟨e, datum.data, prov, evidence, datum.root⟩
+      observations.predicates
+    let datum := { datum with data }
+    Reify.certifyReificationIfRequested e datum
+    pure (datum, prov, evidence)
+  if spytial.certifyInspection.get (← getOptions) then
+    discard <| certifyInspection e datum prov evidence
+      observations.functions observations.predicates
   return (e, observations, datum, prov, evidence)
 
 private meta def elabOpsWithDefault (type : Expr) (ops : Array (TSyntax `spytial_op))
@@ -407,6 +412,8 @@ private meta def preparedContextProps? (subject : Expr) (prepared : InspectionCo
     TermElabM (Option InspectionPayload × ContextViewStatus) := do
   let (status, view?) ← inspectPreparedContext subject prepared walkConfig config observations predicates
   let some view := view? | return (none, status)
+  if spytial.certifyInspection.get (← getOptions) then
+    discard <| view.certify subject observations predicates
   let spec? ← match ops? with
     | some ops => do
       let scope ← scopeForContext view.context (← scopeForExpr subject) observations
@@ -625,6 +632,8 @@ meta def elabSpytialDatumTactic : Tactic := fun stx => withMainContext do
   if status.inconsistent then
     logWarning "spytial: inconsistent context; no datum produced"
   else if let some view := view? then
+    if spytial.certifyInspection.get (← getOptions) then
+      discard <| view.certify subject observations.functions observations.predicates
     logInfo m!"{(toJson view.data).pretty}"
     if status.truncated then
       logWarning "spytial: context preparation reached a limit; the datum may be incomplete"
