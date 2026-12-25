@@ -56,7 +56,9 @@ theorems. Whole-value commands keep the structural computation path.
 [What can we conclude from an inspection?](metatheory/README.md) connects the
 soundness and reconstruction claims to the Lean proofs.
 [`spytial.certifyInspection`](docs/evidence.md#checking-the-emitted-datum)
-asks Lean to check the root and every row of a particular output.
+asks Lean to check the root and every row using the meanings recorded during
+the walk. [The widget data](SpytialLean/InspectionDatum.lean) is a projection
+of the same result.
 
 ## Structural reconstruction
 

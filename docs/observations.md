@@ -11,6 +11,11 @@ Observation retains a checked symbolic residual when the result is not
 concrete. Deterministic results are displayed as expressions over genuinely
 unknown observation leaves, rather than as unrelated fresh values.
 
+Arguments you have already supplied to a function stay fixed. Two partial
+applications of the same function can have different results at the same input.
+Spytial keeps separate rows under distinct relation IDs. A selector using the
+function's name still selects both sets of rows.
+
 ## Observing a predicate
 
 A named predicate can appear alongside a data-returning function:

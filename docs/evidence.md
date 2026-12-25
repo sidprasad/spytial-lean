@@ -63,24 +63,33 @@ The checking boundary is `checkInspectionProof`.
 
 ## Checking the emitted datum
 
-Even a valid proof can be turned into the wrong tuple. With
-`spytial.certifyInspection` enabled, the inspection commands and tactics
-check the final datum before displaying it. The default is off.
-[`ContextView.certify`](../SpytialLean/CertifyInspection.lean) returns the
-proof for programmatic callers. Call it in the original context with the
-subject and the same function and predicate observations.
+A proof of a hypothesis doesn't tell us whether we put the right atoms in the
+right columns. Spytial [keeps the Lean term with each atom and the meaning
+with each relation](../SpytialLean/InspectionMeaning.lean) as it constructs the
+datum. Both the widget and `spytial.datum` use the
+[projection](../SpytialLean/InspectionDatum.lean) that drops this information.
 
-The [certificate](../SpytialLean/InspectionCertificate.lean) fixes one
-interpretation of the IDs across the whole output. It checks the root, atom
-references, column types and every row. The checker handles ordinary constructor
-and field rows, named predicates and function graphs. It rejects unknown
-relations, ambiguous interpretations and rows it cannot prove. In particular,
-two observers can fix different arguments of the same function and receive a
-single graph ID. Such an inspection can fail certification.
+Enable `set_option spytial.certifyInspection true` to check the result before
+display. The default is off. The [checker](../SpytialLean/CertifyInspection.lean)
+proves that the root stands for the inspected term, that every atom reference
+is defined and that every row holds, with its columns in the order given.
+This includes rows from computation, hypotheses and `observing`. Two partial
+applications of a function can share a selector name. They have separate IDs
+and keep the arguments the user supplied.
 
-The [soundness argument](../metatheory/README.md#what-about-the-implementation)
-explains what follows from this proof and what we still assume about the
-choice of interpretation. The check makes no claim about missing rows.
+Programmatic callers can use `InspectionResult.certify` on the result of
+`inspectExpr` or `Reify.inspectValue`. For a context inspection, call
+`view.certify subject` in the original context. The result already carries
+the observations. The returned proof has type
+[`Inspection.Certified`](../SpytialLean/InspectionCertificate.lean) for
+that rooted datum, that subject and the recorded interpretation.
+
+A custom relationalizer can use `WalkState.bindAtom` and `WalkState.emitTuple`
+to give its atoms and relations Lean meanings. Unknown meanings, different
+predicates assigned to one ID, and rows the checker can't prove all prevent
+certification. A missing row says nothing about the truth of a proposition.
+[What can we conclude from an inspection?](../metatheory/README.md)
+explains why we can follow several edges once we have the proof.
 
 ## Bounds and state
 

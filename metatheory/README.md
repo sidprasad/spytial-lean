@@ -1,212 +1,264 @@
 # What can we conclude from an inspection?
 
-We can learn something about a term by computing with it. We can also learn
-something about it by proving a proposition about it. Spytial puts the results
-of both in a single relational instance.
+If I put `spytial` in the middle of a proof, what am I allowed to conclude
+from what it draws?
 
-Why should we be able to read across the two? In particular, what licenses us
-to start with something we computed, follow a relation we obtained by deduction,
-and draw a conclusion about the term we started with?
+We **compute** some of what we draw. We **deduce** some of it from the
+hypotheses. What I want is to use the two together. Can I start at the term
+I asked Spytial to draw, follow a field, then follow a relation I know
+something about from a hypothesis, and conclude something about the
+original term?
 
-## Soundness
+**Yes, if we can justify the rows and we mean the same thing by an atom
+everywhere we use it.** That's what we ask Lean to check.
 
-Fix a term `e` in a context `Γ`. A *world* assigns values to the variables. We
-care about all the assignments that satisfy `Γ`. An [atom](SpytialLeanInspectionSemantics/Relational.lean)
-of a given sort supplies a value of that sort in each of these worlds.
+## What does a diagram say?
 
-There is a reason to make atoms functions of the world. Two occurrences of
-the same atom have to stand for the same value **in any one assignment**.
-The value can vary from one assignment to the next. And two different atoms
-can have the same value in a particular assignment. We can have several
-answers at one input. Nor do we require that repeating the inspection give us
-the same set of answers.
+`spytial.datum` lets us see the data behind the diagram. We call this the
+**datum**. Each **atom** stands for a Lean term. The **root** is the atom
+for the term I asked to inspect. We might know very little about the value
+of that term and quite a lot about how it relates to other terms.
 
-[**`reported_tuple_holds_in_context`**](SpytialLeanInspectionSemantics/Correctness.lean).
-Take any tuple in the inspection. Interpret all its atoms in the same world
-satisfying `Γ`. The resulting tuple belongs to the interpretation of its
-relation in that world.
+A **row** of a relation lists atoms in order. What would we have to prove
+to put a row there?
 
-What do we have to assume? The rules we use to compute preserve meaning
-(`Semantics.Implements`), and the propositions we retain follow from `Γ`
-(`ContextEvidence.Sound`). We can be quite selective about which propositions
-to retain. The theorem holds for every inspection plan. It is conditional
-on the hypotheses. If no world satisfies them, the statement is vacuous.
-[Checking for contradictions](../docs/evidence.md#bounds-and-state) is a separate step.
+| What we drew | What has to hold in Lean |
+| --- | --- |
+| A constructor | We can write the value as an application of that constructor. |
+| A field | That field has the value at the other end of the edge. |
+| A predicate | The predicate holds of the terms in the row, in that order. |
+| A function we are `observing` | Applying it to the inputs gives the reported result. |
+| A function or predicate stored in a field | Use the field of the first atom. Its function gives the reported result or its predicate holds of the inputs. |
+| A `match` that can't reduce yet | The term in the last column is inspected at the indicated position in the match. |
 
-### Where does the tuple come from?
+By **soundness** we mean that these claims follow from the hypotheses at
+the point of inspection. We can miss a fact. We shouldn't invent one.
 
-**Computation.** [`Eval.sound`](SpytialLeanInspectionSemantics/Structural.lean)
-says that evaluation preserves the denotation of the term. So we can record
-the arguments and result of a computation as a point in the operation's graph.
-We can also read the fields of a constructor we expose by evaluating the term.
+## Why does it matter that we use the same atom?
 
-**Deduction.** Having a proof of a proposition is only half the story. We
-have to say why the relation we chose to draw means what we proved.
-[`Semantics.decode_sound`](SpytialLeanInspectionSemantics/Decoder.lean)
-proves an equivalence between each accepted proposition and its tuple.
-A negation or an unresolved disjunction supplies no unconditional positive row.
+I want the value at the end of one edge to be the value at the beginning
+of the next. Otherwise I have two perfectly good facts and no reason to put
+them together. This is also why, when we use several consequences of an
+existential, we keep the *same* witness. It needn't be the *only* witness.
 
-The two interact. A proved equality can give us another term to compute with.
-[`Exposes.equalInContext`](SpytialLeanInspectionSemantics/Correctness.lean)
-lets us attach the fields we discover this way to the original term. It is
-the equality that licenses this change of root.
-
-A tuple can have several justifications. [`inspect_origin_iff`](SpytialLeanInspectionSemantics/Provenance.lean)
-says exactly which origins survive assembly. All of them do, even when the
-tuple occurs only once. `reported_origin_support` tells us which premise
-suffices for each origin. We can justify a computed tuple without appealing
-to the retained facts at all. A retained proposition may itself depend on
-many hypotheses.
-
-### Can we follow several relations?
-
-Yes, provided we are careful about the question. [`Query.map`](SpytialLeanInspectionSemantics/Query.lean)
-says that a map preserving sorts and edges preserves the answers to positive binary queries.
-These are built from relations and identity by union, intersection, converse,
-join and nonempty transitive closure.
-
-The interesting case is a join. Its two halves have to agree on the intermediate
-value. Interpreting the shared atom once gives us exactly that value. This is
-also why we keep a single witness when we use several consequences of an
-existential. [`checked_existential_has_shared_atom`](SpytialLeanInspectionSemantics/Correctness.lean)
-gives us such a witness. `inspect_reuses_existential_witness` shows where it
-occurs in the output when a complete plan records the same witness term in
-both retained predicates. The witness need not be unique.
-
-[**`reported_query_holds_in_context`**](SpytialLeanInspectionSemantics/Query.lean)
-applies this argument to an inspection. The answer holds in every compatible
-world, including under stronger hypotheses. We may fail to rediscover it
-on a subsequent inspection. We cannot infer falsity from an absent row,
-inequality from distinct atoms, or the cardinality of a relation from a count
-of its visible tuples. A path establishes reachability. To conclude that the
-relation itself holds between the endpoints we use transitivity.
-
-### When do we know the whole answer?
-
-Seeing one answer tells us very little about how many we missed. But if
-the relation is functional in the model, one answer settles the question at
-that input. [`Instance.Sound.answer_iff`](SpytialLeanInspectionSemantics/Functional.lean)
-makes this precise. Constructor injectivity gives us functionality of a
-field. Composition preserves it, so this works for a whole field path.
-Agreement of two sound inspections on such an answer follows immediately.
-It is the values of the answers that agree. The inspections can differ.
+Several terms can satisfy a predicate. Two atoms can even stand for the
+same value. And a second inspection might discover different facts.
 
 ## What about the implementation?
 
-We have a proof of a proposition in Lean. We hand it to Spytial and get
-back a tuple of strings. Did we put the right atoms in the right columns?
-Checking the proof a second time would tell us very little about this.
+When we create an atom we have the Lean term. When we add a row we know
+which field, function or predicate we mean. Why throw that information
+away and try to work it out again from the diagram?
 
-We can ask Lean to check the tuple. In fact, we ask it to check the entire
-datum at once. Why bother? Checking each tuple with its own interpretation
-of the atoms would lose precisely what we needed for a join.
+We [keep it](../SpytialLean/InspectionMeaning.lean). This is the
+**interpretation** of the diagram. In particular, the arguments I have
+already supplied to a function or predicate stay fixed when I ask to
+observe it. Only the remaining inputs become argument columns.
 
-[`Certified d e I`](../SpytialLean/InspectionCertificate.lean) is a proposition
-in the original Lean context. `d` is the rooted datum we got back, `e` is
-the term we asked to inspect, packaged with its type, and `I` gives a Lean
-value to each atom ID and a relation to each relation ID.
+We use this information in two ways.
 
-- The root denotes `e`.
-- [`Certified.row`](../SpytialLean/InspectionCertificate.lean) says that every
-  tuple in `d`, read in order using `I`, satisfies its relation. For a function
-  graph we have to prove an equality. For a field we have to exhibit the
-  constructor arguments and identify the reported child with the right one.
-- [`Certified.query`](../SpytialLean/InspectionQuery.lean) applies `Query.map`
-  directly to `d`. Any positive binary answer we read off the datum holds
-  of the corresponding Lean values. If we start at the root,
-  `Certified.query_from_root` gives us a conclusion about `e` itself, even
-  when we used a proved equality to inspect another term in its place.
+- **To draw the diagram**, drop the Lean information and keep the atoms
+  and relations. This is the [projection to JSON](../SpytialLean/InspectionDatum.lean).
+  `Graph.project_finish` shows we get the same data, in the same order,
+  as the structural walk used for reconstruction. The root stays with
+  the datum in Lean. The widget receives the atoms and relations.
+- **To check the diagram**, prove that the root stands for the term I asked
+  about and prove each row using the meaning stored with its relation.
+  The [checker](../SpytialLean/CertifyInspection.lean) also checks the IDs,
+  the types of the columns and their references to atoms.
 
-Do we have to assume Aesop and `simp` are sound? They produce proof terms.
-We ask the [kernel](../SpytialLean/Evidence.lean) to check the proof in the
-original context, with the usual assumptions of the Lean environment.
-We can run out of time looking for a proof. That gives us no license to
-include an unproved row.
+Why is there a theorem here? A row in the JSON refers to atoms by ID.
+The diagram and its interpretation have exactly the same IDs
+(`Datum.wellFormed_project`). Looking up an atom gets us the term we kept
+(`Datum.Justified.atom`). Looking up a relation gets us the predicate we
+used to prove the row (`Datum.Justified.meaning`).
+[**`Datum.Justified.sound`**](../SpytialLean/InspectionCertificate.lean)
+gives us soundness after projection. We can take **any** row and
+get a proof of its claim in Lean (`Certified.row`).
 
-[`spytial.certifyInspection`](../SpytialLean/CertifyInspection.lean) requests
-this check at the point where we have the final datum. It is off by default.
-An unknown relation, conflicting meanings for one ID, or a failed proof
-prevents us from displaying a certified result.
+### How do I ask Lean to check?
 
-There is still a choice here. We reconstruct `I` from the declarations,
-terms and evidence of the inspection. The kernel checks the claim for that
-particular `I`. Whether we chose the intended Lean meaning for each ID is
-still a question about the adapter. We have a proof for each successful
-check. We have no general proof about every execution of the metaprogram.
+Enable `set_option spytial.certifyInspection true`. The commands and tactics
+then display the data only after Lean has checked that particular inspection,
+including the rows added by `observing`. The extra proof check is off by
+default. It takes work to check a large diagram, and sometimes I want to
+look at a term while it still has holes. We can draw that term, but we
+can't use an unresolved hole as evidence. A custom drawing also needs to
+supply the meanings of its atoms and relations to pass the check.
 
-## How much work do we have to do?
+What about Aesop and `simp`? They help us find proofs. The
+[Lean kernel](../SpytialLean/Evidence.lean) checks the proof for the actual
+data in the original context. If computation changed a term mentioned in
+a hypothesis, we use the proof that they're equal to apply the hypothesis
+to the term in the diagram. A failed search tells us nothing about whether
+the proposition is true.
 
-We can inspect the term as it stands. A structural walk recurses on finite
-syntax. An opaque term still contributes an atom. With a proved equality
-we can walk the other side immediately, too
+## What can we conclude by following edges?
+
+Following one edge and then another is a **join**. We can do this any
+number of times, mixing what we computed with what we proved.
+[**`Certified.query_from_root`**](../SpytialLean/InspectionQuery.lean)
+lets us use the answer to say something about the original term, even
+when we drew its fields by using a hypothesis that it equals another term.
+
+Which questions can we ask? We can follow a relation forwards or backwards,
+chain relations, ask for either or both of two properties, stay at the same atom,
+or follow a path of positive length. These are the **positive binary queries**
+formalized in [`Query`](SpytialLeanInspectionSemantics/Query.lean).
+`Certified.query` lets us start at any atom.
+
+Why *positive*? If we don't see a row, we can't conclude that the predicate
+is false. We can't count the atoms to establish the number of distinct
+values either. And a path gives us reachability. To conclude that the
+relation itself holds between the endpoints we need transitivity.
+
+### When does one answer suffice?
+
+If the relation is a function, knowing one result settles the question
+at that input. [`Instance.Sound.answer_iff`](SpytialLeanInspectionSemantics/Functional.lean)
+makes this precise. For an injective constructor the value determines the
+fields. A sequence of field selections still determines a single value.
+This explains when two inspections have to agree on an answer. Both
+have to give one, and the question has to determine a single value.
+
+## Why give inspection a semantics as well?
+
+With `fyi` and `nvm` I can change which facts Spytial uses. Proof search
+can also stop early. Should we have to prove soundness all over again
+each time we change the search?
+
+The implementation check is about one run in Lean. The semantics asks
+what we need from computation and deduction for *any* such choice to be
+sound.
+
+A **world** is an assignment of values to the variables. We care about
+assignments satisfying the hypotheses. An [atom](SpytialLeanInspectionSemantics/Relational.lean)
+can have different values in different worlds. Within a world we interpret
+it once.
+
+We assume that computation preserves meaning (`Semantics.Implements`)
+and that the propositions we keep follow from the hypotheses
+(`ContextEvidence.Sound`). [`reported_tuple_holds_in_context`](SpytialLeanInspectionSemantics/Correctness.lean)
+then gives us every reported row in every such world. If the hypotheses
+contradict one another, no assignment can satisfy them. [Checking for contradictions](../docs/evidence.md#bounds-and-state)
+is a separate step.
+
+[`Query.map`](SpytialLeanInspectionSemantics/Query.lean) is the argument we
+use twice. A map that preserves the edges preserves answers to positive
+queries. For the implementation we map each atom to its Lean value. For
+[`reported_query_holds_in_context`](SpytialLeanInspectionSemantics/Query.lean)
+we map it to its value in a world satisfying the hypotheses. Either way,
+the middle atom of a join goes to the same value on both sides.
+
+### Where did a row come from?
+
+[`Eval.sound`](SpytialLeanInspectionSemantics/Structural.lean) lets us
+compute a result or expose a constructor's fields.
+[`Semantics.decode_sound`](SpytialLeanInspectionSemantics/Decoder.lean)
+shows that a proposition we accept and the row we derive from it have the
+same meaning. An unresolved disjunction gives us neither disjunct.
+
+The two interact. A proved equality can give us another term to compute
+with. [`Exposes.equalInContext`](SpytialLeanInspectionSemantics/Correctness.lean)
+lets us attach fields discovered this way to the original term.
+[`checked_existential_has_shared_atom`](SpytialLeanInspectionSemantics/Correctness.lean)
+gives us a shared witness. `inspect_reuses_existential_witness` tells us
+where to find it when we record both facts.
+
+A row can have several justifications. [`inspect_origin_iff`](SpytialLeanInspectionSemantics/Provenance.lean)
+says which justifications we retain in the model, even when the row
+occurs just once. `reported_origin_support` tells us which premise suffices
+for each. A computed row can be justified without appealing to any of the
+facts we kept. A single fact we kept may depend on many hypotheses.
+
+## Does inspection need a budget?
+
+There are three separate questions here.
+
+**Can we draw what we already know?** Yes. In the model the structural
+walk follows the finite syntax of the term. An opaque term still gives us
+an atom. A proved equality lets us inspect the other side immediately
 ([`proof_walk_sound`](SpytialLeanInspectionSemantics/Refinement.lean)).
+Neither step needs a budget.
 
-Why is it safe to do this early? [`Eval.preserves_structure`](SpytialLeanInspectionSemantics/Refinement.lean)
-shows that evaluating the term preserves every atom and field we could already
-see. The terms in a field may change. Their denotations stay the same.
-`Instance.ContainedIn.query` carries the positive answers along with them.
+**Could computing more invalidate that picture?**
+[`Eval.preserves_structure`](SpytialLeanInspectionSemantics/Refinement.lean)
+says that if evaluation finishes, we keep every atom and field the walk
+could already see. The terms may change, but what they stand for stays the
+same. `Instance.ContainedIn.query` tells us that the positive answers stay
+true too.
 
-The evaluation rules allow recursion. They give us no general termination
-guarantee. [Proof search](../SpytialLean/Context/Forward.lean) has its own
-step and heartbeat limits. Once we have a finite plan, assembling it needs
-no search budget. Soundness needs neither termination of all computations
-nor exhaustive deduction.
+**Will we finish computing and proving facts?** The evaluation rules allow
+recursion. We have no general termination theorem for them. The implementation
+[bounds proof search](../docs/evidence.md#bounds-and-state) so it can return
+with partial information. Once we have a finite list of results, putting
+them together is a terminating computation. We can prove soundness without
+having to find every result.
 
-What can we promise to include? [`inspect_contains_recorded_structure`](SpytialLeanInspectionSemantics/Correctness.lean)
-retains the whole structural walk of each recorded result.
+So what can we promise to include?
+[`inspect_contains_recorded_structure`](SpytialLeanInspectionSemantics/Correctness.lean)
+retains every field from the structural walk of each recorded result.
 `inspect_retains_structure` includes what we saw before evaluating it.
-The stronger `extracted_inspection_correct` assumes a complete plan. Here
-completeness is relative to the applicable exposures and decodable retained
-propositions. It says nothing about finding every consequence of `Γ`.
+`extracted_inspection_correct` gives a stronger conclusion when we assume
+that the plan includes every applicable way of exposing the term and every
+retained proposition we know how to turn into a row. Even then, proof
+search may have missed consequences of the hypotheses.
 
 ## Can we get the value back?
 
-An inspection that reports no tuples is sound. We would be rather unhappy
-with this guarantee if we set out to inspect a whole value. We can ask a
-stronger question here. Given the type, the datum and its root, can we
-reconstruct the value?
+A diagram with just the root and no rows can be sound. I'd be rather
+unhappy with that guarantee if I asked Spytial to draw a whole value.
+
+This is where **reification** comes in. Given the type, the datum and the
+root, can we read back the value we started with?
 
 [**`ValueFragment.reconstruction`**](../SpytialLean/ValueFragment.lean)
 starts with a well-typed value and proves that reading the result of the
-walk recovers it. The fragment consists of natural and string literals and
+walk recovers it. The values covered here are natural numbers, strings and
 finite constructor applications. Fields have distinct names and the declared
 types, in order. A field may recurse directly at unchanged parameters.
-`accepts_iff` lets us decide membership from the value and declaration alone.
+`accepts_iff` lets us decide whether a value and its declaration fit these
+rules.
 
-There is one obligation when we [share atoms](../SpytialLean/StructuralSharing.lean).
-Occurrences with the same reuse key must expose the same structure after
-erasing identity annotations. Keeping occurrences separate discharges this
-obligation for every well-typed value (`HasType.reconstructible`).
+What if we [share atoms](../SpytialLean/StructuralSharing.lean)? Two
+occurrences that we merge must have the same structure once we forget the
+keys we used to identify them. Keeping occurrences separate always works
+for a well-typed value (`HasType.reconstructible`).
 
-What if all we have is the datum? [**`ValueFragment.reify_iff`**](../SpytialLean/ValueFragment.lean)
-goes in both directions. A read returns a value exactly when the value has
-a typing derivation whose structure the datum represents at the root.
-[Representation](../SpytialLean/StructuralEncoding.lean) checks canonical literal
-labels, constructor membership and a unique target for each required field.
-We get the typing derivation *from* a successful read. Consequently the
-possible results of reification are exactly the well-typed values
-(`hasType_iff_reifiable`). This checks the structure used by the read.
-Unrelated rows can be present.
+### What if we start with the datum?
 
-The decoder follows references in an arbitrary datum, so it bounds recursion.
-`Typing.readAt_iff_depth` gives the precise bound once we have a representation.
-We need the number of nodes on a longest root-to-leaf path. The walk proves
-the [limit computed from the atom count](../SpytialLean/ReifyCore.lean) suffices.
-There is no budget to tune.
+[**`ValueFragment.reify_iff`**](../SpytialLean/ValueFragment.lean) goes in
+both directions. Reading succeeds with a given value exactly when we can
+derive its type and the datum represents that structure at the root.
+We get the typing derivation *from* a successful read. The values we can
+get back are exactly the well-typed ones (`hasType_iff_reifiable`).
 
-### What transfers to Lean?
+[Representation](../SpytialLean/StructuralEncoding.lean) checks the literal
+labels, the constructor and a unique target for each required field. This
+condition is about being able to read a field. It places no restriction on
+how many values can satisfy an arbitrary predicate. Unrelated rows can be
+present.
 
-[`FirstOrder.reconstruction`](../SpytialLean/ValueFragment.lean) connects the
-source rules to the registered Lean decoder. This direction matters. A registered decoder can accept more inputs
-than the fragment decoder. The general [lossless round trip](../SpytialLean/LosslessIdentity.lean)
-also applies to certified structural types outside the fragment. At a fixed
-type, distinct values must then have distinct rooted encodings, and any pure
-inspection of the recovered value gives the same result.
+Why does the decoder need a bound? Unlike a term, a datum can have cycles.
+`Typing.readAt_iff_depth` gives the exact depth we need when the datum
+represents a value. It's the number of nodes on a longest root-to-leaf path.
+The walk proves that the [bound computed from the atom count](../SpytialLean/ReifyCore.lean)
+suffices. There is no budget for the user to tune.
 
-We need even less to recover a part. [`Structural.reify_fieldPath_of_represents`](../SpytialLean/StructuralReconstruction.lean)
+### Which Lean values can we recover?
+
+[`FirstOrder.reconstruction`](../SpytialLean/ValueFragment.lean) connects
+the value rules to the registered Lean decoder. This direction matters. A
+registered decoder can accept more inputs. The general
+[lossless round trip](../SpytialLean/LosslessIdentity.lean) also applies to
+certified structural types outside these rules. At a fixed type, distinct
+values must then have distinct rooted encodings.
+
+Can I get back just part of the value?
+[`Structural.reify_fieldPath_of_represents`](../SpytialLean/StructuralReconstruction.lean)
 lets us follow the fields first and decode at the destination. We need a
-representation at the root and a certified exposure and decoder for the part. We can do
-this without a decoder for the enclosing value.
+representation at the root and a certified way to expose and decode the
+part. We can do this without a decoder for the enclosing value.
 
 [Changing the presentation](../SpytialLean/ReconstructionInvariance.lean)
 preserves reconstruction when the root, atom array and keyed constructor
@@ -217,13 +269,19 @@ decoding of the columns.
 
 ## What did we formalize?
 
-The [inspection semantics](SpytialLeanInspectionSemantics.lean) starts with
-typed terms, resolved relation symbols and retained evidence. The implementation
-check starts with the actual rooted datum. Both stop at relation IDs. Neither
-justifies a conclusion based on labels, selector parsing or rendering.
+The [semantics](SpytialLeanInspectionSemantics.lean) explains why computation
+and deduction compose under the stated assumptions. The
+[implementation proof](../SpytialLean/InspectionCertificate.lean) applies
+to the data Spytial actually projects, with the meanings it recorded. The
+kernel checks each requested proof in the Lean context in which we asked
+the question.
 
-The reconstruction proofs use the [structural walker](../SpytialLean/RelationalizerCore.lean)
-that builds the datum. For a particular closed expression,
+This leaves a precise limit. We prove what the recorded Lean relations say
+about the terms in the datum. We still rely on Spytial to choose the intended
+relation when it reads a command. The proof doesn't check the selector parser,
+text labels, JSON serialization or how the widget draws the result.
+
+For a particular closed expression,
 [`spytial.certifyReification`](../SpytialLean/Reify.lean) checks that decoding
-the emitted datum recovers the input. This is a separate question from whether
-every reported row holds.
+the emitted datum recovers the input. That's a different question from
+whether every row holds.

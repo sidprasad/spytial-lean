@@ -12,29 +12,30 @@ public import SpytialLeanInspectionSemantics.Refinement
 public import SpytialLeanInspectionSemantics.Functional
 
 /-!
-# Soundness of inspection by computation and deduction
+# What can we conclude from an inspection?
 
-We inspect a term in a context. Some of what we see comes from evaluating the term.
-Some of it comes from propositions proved in the context. Can we use the two together?
+Some of what we draw comes from computing. Some of it comes from the hypotheses.
+Can we use both kinds of information to say something about the term we inspected?
 
-`reported_tuple_holds_in_context` says that every tuple of an inspection holds in every
-assignment satisfying the hypotheses. We assume that computation preserves meaning and
-that the retained propositions follow from the hypotheses. In particular, there is no
-completeness assumption on proof search.
+Start with a row. `reported_tuple_holds_in_context` says that its claim holds for
+every assignment of values satisfying the hypotheses. We assume computation preserves
+meaning and the facts we keep follow from the hypotheses. Proof search may miss facts.
 
-`reported_query_holds_in_context` lets us use several such tuples in one inference.
-We interpret all their atoms in a single assignment. This preserves the witnesses
-shared by the two sides of a join, even when the sides have different origins.
+Now follow an edge and then another. The atom in the middle has the same value on
+both sides. `reported_query_holds_in_context` lets us reason about a whole path this
+way, even when we computed some of the edges and deduced others.
 
-For a particular run, [`Certified.query`](../SpytialLean/InspectionQuery.lean) uses the
-same argument on the emitted datum. Its premise is a kernel-checked interpretation
-of the root and rows in the original Lean context.
+Spytial keeps the Lean terms and predicates as it builds the datum for the widget.
+For a particular inspection, [`Datum.Justified.sound`](../SpytialLean/InspectionCertificate.lean)
+takes proofs about those terms to a proof about the projected data.
+[`Certified.query_from_root`](../SpytialLean/InspectionQuery.lean) then gives us the
+conclusion about the original Lean term.
 
-Soundness alone tells us little about what we might have missed. In the model,
-`Eval.preserves_structure` tells us what we keep as we evaluate. For whole values,
-`ValueFragment.reconstruction` and `ValueFragment.reify_iff` concern the actual
-structural walker and decoder in [SpytialLean](../SpytialLean/ValueFragment.lean).
+What could we have missed? In the model, `Eval.preserves_structure` tells us which
+fields we keep as we evaluate. For whole values, we can ask if we can recover the
+value from the datum. `ValueFragment.reconstruction` and `ValueFragment.reify_iff`
+concern the actual [structural walk and decoder](../SpytialLean/ValueFragment.lean).
 
-[What can we conclude from an inspection?](README.md) explains these results and
-their hypotheses. This module imports the semantics independently of the widget.
+[The guide](README.md) explains these results and their assumptions.
+This module imports the semantics independently of the widget.
 -/
