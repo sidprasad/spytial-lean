@@ -1,6 +1,7 @@
 module
 
 public import SpytialLeanInspectionSemantics.Inspection
+public import SpytialLeanInspectionSemantics.Relevance
 
 public section
 
@@ -74,5 +75,65 @@ theorem reported_origin_support (rules : sem.Implements p) {o : Origin}
       | proof known ev =>
         exact ⟨_, known, fun w h eq => sem.walkFrom_holds w h _ _
           (eq.trans (Eval.sound rules ev w h)) t member⟩
+
+/-! ## Which rows did we get by deduction?
+
+We already have the computations and the structure to draw. Choose the rows
+that come directly from the prepared facts using the very same selection
+rule as Spytial. Even when a computation also gives us the row, we can ask
+whether we obtained it from a fact.
+-/
+
+open SpytialLean.Inspection (Candidate)
+
+/-- A proposition we have evidence for. We may already have used an
+equality to draw the value of a variable. -/
+structure PreparedFact (sem : Semantics World L base Γ) (K : ContextEvidence World Root) where
+  proposition : Proposition L base
+  known : proposition.fact sem ∈ K.facts
+  suppliesValue : Bool
+
+def PreparedFact.describe (fact : PreparedFact sem K) :
+    SpytialLean.Inspection.Fact (KnowledgeContribution sem K) where
+  suppliesValue := fact.suppliesValue
+  row? := match h : sem.decode fact.proposition with
+    | none => none
+    | some t => some ⟨fact.proposition, t, fact.known, h⟩
+
+variable {TermId : Type y} [BEq TermId] (rootTerms : List TermId)
+  (facts : List (Candidate (PreparedFact sem K) TermId))
+
+/-- Choose the rows justified directly by the facts, keeping all the other
+ways of learning about the value fixed. -/
+@[expose] def InspectionPlan.withRootedFacts : InspectionPlan sem p K e :=
+  let inputs := (Candidate.proofs rootTerms facts).map PreparedFact.describe
+  { plan with tuples := SpytialLean.Inspection.Fact.rows inputs }
+
+/-- A row has a justification by deduction exactly when a connected fact
+decodes to it and we didn't use that fact to supply structure. -/
+theorem rooted_fact_iff :
+    (inspect sem p K e (plan.withRootedFacts rootTerms facts)).origins t .knowledge ↔
+      ∃ f, Candidate.Connected rootTerms facts f ∧ f.proof.suppliesValue = false ∧
+        sem.Decodes f.proof.proposition t := by
+  rw [inspect_origin_iff]
+  change (∃ c ∈ (plan.withRootedFacts rootTerms facts).tuples, t = c.tuple) ↔ _
+  simp only [InspectionPlan.withRootedFacts, SpytialLean.Inspection.Fact.rooted_row_iff]
+  constructor
+  · rintro ⟨c, ⟨f, connected, unused, decoded⟩, rfl⟩
+    refine ⟨f, connected, unused, ?_⟩
+    unfold PreparedFact.describe at decoded
+    split at decoded
+    · contradiction
+    · cases decoded
+      assumption
+  · rintro ⟨f, connected, unused, decoded⟩
+    refine ⟨⟨_, t, f.proof.known, decoded⟩, ⟨f, connected, unused, ?_⟩, rfl⟩
+    unfold PreparedFact.describe
+    unfold Semantics.Decodes at decoded
+    split
+    · next missing => exact absurd (missing.symm.trans decoded) (by simp)
+    · next found =>
+      cases Option.some.inj (found.symm.trans decoded)
+      rfl
 
 end SpytialLean.Semantics

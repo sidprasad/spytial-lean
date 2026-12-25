@@ -62,7 +62,9 @@ public inductive Exposes {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
 /--
 A derivation may combine observations from computation and deduction in any order.
 Each observation must be justified. Which justified observations are relevant to the
-selected expression? We leave that choice to the producer of the finite plan.
+selected expression? The general rule allows any finite selection.
+[`InspectionPlan.withRootedFacts`](Provenance.lean) makes the choice Spytial
+uses for facts about a value.
 -/
 public inductive Inspection {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}

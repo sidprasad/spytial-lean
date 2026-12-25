@@ -1,6 +1,7 @@
 module
 
 import SpytialLeanInspectionSemantics
+meta import SpytialLeanInspectionSemantics.Relevance
 meta import Lean.Util.CollectAxioms
 
 /-!
@@ -213,15 +214,66 @@ example : ∀ w (h : Γ w), (sem.graphTuple Op.expand .nil (wrap (.var 1))).Hold
 example (t) : ¬ (inspect sem p noisy expand plan).origins t .knowledge := by
   simp [inspect_origin_iff, plan]
 
+-- A computation and a connected equation can independently give the same row.
+-- Losing the connection removes only the deduction.
+open SpytialLean.Inspection (Candidate)
+
+private def eqn : Proposition L base := .equation expand (wrap (.var 1))
+private def known : ContextEvidence Unit Unit := ⟨id, [eqn.fact sem], true⟩
+private def result : Candidate (PreparedFact sem known) Nat :=
+  ⟨⟨eqn, List.Mem.head _, false⟩, [1], true⟩
+private def points : InspectionPlan sem p known expand :=
+  { computations := [point], tuples := [], exposures := [] }
+
+example :
+    let t := sem.graphTuple Op.expand .nil (wrap (.var 1))
+    let view := fun roots => inspect sem p known expand (points.withRootedFacts roots [result])
+    (view [1]).origins t .knowledge ∧ ¬ (view [0]).origins t .knowledge ∧
+      (view [0]).origins t .computation := by
+  refine ⟨(rooted_fact_iff points _ _ _).mpr ?_, ?_, ?_⟩
+  · exact ⟨result, .direct (List.Mem.head _) rfl (by simp [Candidate.sharesTerm_iff, result]),
+      rfl, rfl⟩
+  · intro origin
+    obtain ⟨f, connected, _⟩ := (rooted_fact_iff points _ _ _).mp origin
+    have absent : f ∉ Candidate.select [0] [result] := by
+      apply Candidate.omitted_iff.mpr
+      exact ⟨fun _ => True, trivial, by simp [Candidate.sharesTerm_iff, result]⟩
+    exact absent (Candidate.selected_iff.mpr connected)
+  · exact (inspect_origin_iff _ _ _).mpr ⟨point, List.Mem.head _, rfl⟩
+
 end SpytialLean.Semantics.InspectionTest
 
-open SpytialLean.Semantics in
+namespace SpytialLean.Inspection.RelevanceTest
+
+-- The only route to 2 goes through 1. The ineligible shortcut to 3
+-- mustn't let the isolated cycle in, and we preserve order and multiplicity.
+private def candidates : List (Candidate Nat Nat) :=
+  [⟨2, [2, 1], true⟩, ⟨3, [0, 3], false⟩, ⟨4, [3, 4], true⟩,
+   ⟨5, [4, 3], true⟩, ⟨1, [1, 0], true⟩, ⟨2, [2, 1], true⟩]
+
+#guard Candidate.proofs [0] candidates == [2, 1, 2]
+#guard Candidate.proofs [3] candidates == [4, 5]
+#guard Candidate.proofs [] candidates == []
+#guard Candidate.proofs [0, 4] candidates == [2, 4, 5, 1, 2]
+
+-- Row selection comes last. A fact used to draw a value or without a
+-- positive interpretation can still be a necessary link.
+private def describe (proof : Nat) : Fact Nat :=
+  ⟨proof == 1, if proof == 4 then none else some proof⟩
+
+#guard Fact.rows ((Candidate.proofs [0] candidates).map describe) == [2, 2]
+#guard Fact.rows ((Candidate.proofs [3] candidates).map describe) == [5]
+
+end SpytialLean.Inspection.RelevanceTest
+
+open SpytialLean.Semantics SpytialLean.Inspection in
 #eval show Lean.MetaM Unit from do
   for name in #[``reported_tuple_holds_in_context, ``inspect_origin_iff, ``reported_origin_support,
       ``reported_query_holds_in_context, ``Eval.preserves_structure, ``proof_walk_sound,
       ``inspect_retains_structure, ``Instance.ContainedIn.query, ``Semantics.field_functional,
       ``Semantics.graph_functional, ``Query.Functional.join, ``Instance.Sound.answer_iff,
-      ``Instance.Sound.agree] do
+      ``Instance.Sound.agree, ``rooted_fact_iff, ``Candidate.selected_iff, ``Candidate.omitted_iff,
+      ``Candidate.proof_iff, ``Candidate.sharesTerm_iff, ``Fact.row_iff, ``Fact.rooted_row_iff] do
     let axioms ← Lean.collectAxioms name
     unless axioms.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do
       throwError "unexpected axiom in {name}: {axioms}"
