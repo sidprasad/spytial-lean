@@ -24,8 +24,10 @@ private meta def inspectTerm (term : Expr) (observations predicates : Array Expr
   return view
 
 private meta def checked (subject : Expr) (view : ContextView)
-    (observations predicates : Array Expr := #[]) : MetaM Unit := do
-  let proof ← view.certify subject observations predicates
+    (proof? : Option Expr := none) : MetaM Unit := do
+  let proof ← match proof? with
+    | some proof => pure proof
+    | none => view.certify subject
   let type ← inferType proof
   unless type.isAppOfArity ``Inspection.Certified 3 do throwError "unexpected certificate type"
   let datum := toExpr (⟨view.inspection.root, view.data⟩ : RootedJsonDataInstance)
@@ -149,6 +151,31 @@ private meta def modifyRows (view : ContextView) (f : JsonTuple → JsonTuple) :
       throwError "the field and the proved relation do not join at the same atom"
     checked p view
 
+-- Check the conclusion of a forward rule at the original input. Merely
+-- certifying the result would also pass if preparation dropped the row.
+#eval show MetaM Unit from do
+  let nat := mkConst ``Nat
+  let pred ← mkArrow nat (mkSort .zero)
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `P pred fun p => do
+  withLocalDeclD `Q pred fun q => do
+  let sum ← mkAppM ``Nat.add #[toExpr (0 : Nat), x]
+  withLocalDeclD `h (mkApp p sum) fun h => do
+  let ruleType ← withLocalDeclD `n nat fun n => do
+    mkForallFVars #[n] (← mkArrow (mkApp p n) (mkApp q n))
+  withLocalDeclD `rule ruleType fun rule => do
+    let (_, some view) ← inspectInContext x {} { simplify := true, hypotheses := #[rule] }
+      | throwError "no inspection"
+    let id ← headRelationId q #["Nat"]
+    let some derived := view.data.relations.find? (·.id == id)
+      | throwError "no derived relation"
+    unless derived.tuples.any (·.atoms == #[view.inspection.root]) do
+      throwError "missing the derived property of the original input"
+    let proof ← view.certify x
+    unless proof.containsFVar rule.fvarId! && proof.containsFVar h.fvarId! do
+      throwError "the certificate must depend on the rule and the original hypothesis"
+    checked x view (some proof)
+
 -- Check the actual command and tactic boundaries.
 public def offset (n x : Nat) := n + x
 
@@ -184,10 +211,6 @@ example (α : Type u) (β : Type v) (x : α) (y : β) (R : α → β → Prop) (
 
 example (x y : Nat) (R : Nat → Nat → Prop) (_h : ∃ w, R x w ∧ R w y) : True := by
   spytial x
-  trivial
-
-example (P Q : Nat → Prop) (x : Nat) (_h : P (x + 0)) (_rule : ∀ n, P n → Q n) : True := by
-  spytial x observing [Q] fyi [_rule]
   trivial
 
 end InspectionCertificateTest
