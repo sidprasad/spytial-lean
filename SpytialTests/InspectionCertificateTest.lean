@@ -1,6 +1,6 @@
 module
 
-import SpytialLean
+public import SpytialLean
 meta import Lean.Util.CollectAxioms
 
 open Lean Meta SpytialLean
@@ -13,7 +13,11 @@ private meta def checkAxioms (name : Name) : MetaM Unit := do
     throwError "unexpected axioms in {name}: {axioms}"
 
 #eval show MetaM Unit from do
-  for name in #[``Inspection.Certified.row, ``Inspection.Certified.atom_defined,
+  for name in #[``Inspection.Datum.Justified.sound, ``Inspection.Datum.Justified.meaning,
+      ``Inspection.Datum.Justified.atom, ``RelationalizerCore.Graph.project_finish,
+      ``Inspection.Datum.project_map, ``Inspection.Datum.wellFormed_project,
+      ``Inspection.AtomId.lookup_eq, ``Inspection.AtomId.nodup_key,
+      ``Inspection.Certified.row, ``Inspection.Certified.atom_defined,
       ``Inspection.Certified.query, ``Inspection.Certified.query_from_root] do
     checkAxioms name
 
@@ -35,6 +39,8 @@ private meta def checked (subject : Expr) (view : ContextView)
   unless (← isDefEq type.getAppArgs[0]! datum) && (← isDefEq type.getAppArgs[1]! value) do
     throwError "proof does not mention the emitted datum and requested subject"
   checkWithKernel proof
+  unless proof.getUsedConstants.contains ``Inspection.Datum.Justified.sound do
+    throwError "this certificate bypassed the projection theorem"
   withoutModifyingEnv do
     let closed ← mkLambdaFVars (← getLCtx).getFVars proof
     checkAxioms (← mkAuxLemma [] (← inferType closed) closed)
@@ -44,11 +50,11 @@ private def binary {α : Type} (r : α → α → Prop) : Inspection.Relation.{1
   Inspection.Relation.arg.{1,1} fun x =>
     Inspection.Relation.arg.{1,1} fun y => Inspection.Relation.result (r x y)
 
-private meta def checkMeaning (subject : Expr) (view : ContextView) (expected : Expr) :
-    MetaM Unit := do
+private meta def checkMeaning (subject : Expr) (view : ContextView) (expected : Expr)
+    (i : Nat := 0) : MetaM Unit := do
   let proof ← view.certify subject
   let interp := (← inferType proof).getAppArgs[2]!
-  let id := toExpr view.data.relations[0]!.id
+  let id := toExpr view.data.relations[i]!.id
   let actual := mkApp2 (mkConst ``Inspection.Interpretation.holds [.one]) interp id
   unless ← isDefEq actual expected do
     throwError "wrong interpretation of {id}"
@@ -57,9 +63,12 @@ private meta def rejected (subject : Expr) (view : ContextView) : MetaM Unit := 
   if (← observing? (view.certify subject)).isSome then
     throwError "certified a corrupted inspection"
 
+private meta def changeRelations (view : ContextView) (f : JsonRelation → JsonRelation) :
+    ContextView :=
+  { view with output.relations := view.output.relations.map fun (r, ps) => (f r, ps) }
+
 private meta def modifyRows (view : ContextView) (f : JsonTuple → JsonTuple) : ContextView :=
-  { view with data.relations := view.data.relations.map fun r =>
-      { r with tuples := r.tuples.map f } }
+  changeRelations view fun r => { r with tuples := r.tuples.map f }
 
 -- The original proofs remain in the context for every failure below.
 #eval show MetaM Unit from do
@@ -76,26 +85,37 @@ private meta def modifyRows (view : ContextView) (f : JsonTuple → JsonTuple) :
       throwError "expected three rows, including two answers at the same input"
     checked x view
     checkMeaning x view (← mkAppM ``binary #[r])
+    -- Selector data is unnecessary. Erasing the meanings instead leaves identical JSON
+    -- and the very same proofs in scope, but there is no longer anything to certify.
+    checked x { view with prov := {}, evidence.terms := #[] }
+    let noTerms := { view with output := view.output.map (fun _ => none) id }
+    let noRelations := { view with output := view.output.map id (fun _ => []) }
+    for missing in [noTerms, noRelations] do
+      unless toJson missing.data == toJson view.data do throwError "the projection changed"
+      rejected x missing
+    withLocalDeclD `S (← inferType r) fun s => do
+      let other := Inspection.RelationMeaning.predicate s [.column, .column]
+      let id := view.data.relations[0]!.id
+      let foreign : Inspection.Declaration := ⟨id, other⟩
+      rejected x { view with output.relations := view.output.relations.map fun (r, _) =>
+        (r, [foreign]) }
+      rejected x { view with output.relations := view.output.relations.map fun (r, ps) =>
+        (r, foreign :: ps) }
     -- Soundness allows fewer answers and several atoms with the same denotation.
-    checked x { view with data.relations := view.data.relations.map fun r =>
-      { r with tuples := r.tuples.take 1 } }
+    checked x (changeRelations view fun r => { r with tuples := r.tuples.take 1 })
     let extra := { view.data.atoms[0]! with id := "extra" }
-    checked x { view with
-      data.atoms := view.data.atoms.push extra
-      prov := view.prov.insert extra.id x }
+    let more := view.output.atoms ++ [(extra, some ⟨x, #[]⟩)]
+    checked x { view with output.atoms := more }
     rejected z view
     rejected x (modifyRows view fun t => { t with atoms := t.atoms.reverse })
     rejected x (modifyRows view fun t => { t with atoms := t.atoms.set! 0 "missing" })
     rejected x (modifyRows view fun t => { t with types := #[] })
-    rejected x { view with data.relations := view.data.relations.map fun r =>
-      { r with types := #["other", "other"] } }
-    rejected x { view with data.atoms := view.data.atoms.push view.data.atoms[0]! }
-    rejected x { view with data.relations := view.data.relations.map fun r =>
-      { r with id := "unknown" } }
+    rejected x (changeRelations view fun r => { r with types := #["other", "other"] })
+    rejected x { view with output.atoms := view.output.atoms ++ view.output.atoms }
+    rejected x (changeRelations view fun r => { r with id := "unknown" })
     rejected x { view with evidence.terms := view.evidence.terms.push (z, view.inspection.root) }
     -- Names may change while IDs stay fixed.
-    checked x { view with data.relations := view.data.relations.map fun r =>
-      { r with name := "renamed" } }
+    checked x (changeRelations view fun r => { r with name := "renamed" })
 
 #eval show MetaM Unit from do
   let nat := mkConst ``Nat
@@ -108,6 +128,13 @@ private meta def modifyRows (view : ContextView) (f : JsonTuple → JsonTuple) :
     let graph ← mkLambdaFVars #[x, y] (← mkEq (mkApp f x) y)
     checkMeaning x view (← mkAppM ``binary #[graph])
     rejected x (modifyRows view fun t => { t with atoms := t.atoms.reverse })
+
+-- The type of the second column varies with the first.
+set_option spytial.certifyInspection true in
+example (_n : Nat) (_x : Fin (_n + 1)) (R : (n : Nat) → Fin (n + 1) → Prop)
+    (_h : R _n _x) : True := by
+  spytial _n
+  trivial
 
 -- Only the local context at the call site may justify a row.
 #eval show MetaM Unit from do
@@ -176,25 +203,168 @@ private meta def modifyRows (view : ContextView) (f : JsonTuple → JsonTuple) :
       throwError "the certificate must depend on the rule and the original hypothesis"
     checked x view (some proof)
 
--- Check the actual command and tactic boundaries.
+-- No rows and no proofs to recover the predicate from.
+#eval show MetaM Unit from do
+  let nat := mkConst ``Nat
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `R (← mkArrow nat (← mkArrow nat (mkSort .zero))) fun r => do
+    let view ← inspectTerm x #[] #[r]
+    unless view.data.relations.size == 1 && view.data.relations[0]!.tuples.isEmpty do
+      throwError "expected one empty observed predicate"
+    checked x view
+    checkMeaning x view (← mkAppM ``binary #[r])
+
+-- A stuck match can inspect terms of different types. Moving an argument to
+-- the other position leaves the column types intact but changes the claim.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `b (mkConst ``Bool) fun b => do
+  withLocalDeclD `n (mkConst ``Nat) fun n => do
+    let flag ← Lean.Elab.Term.exprToSyntax b
+    let num ← Lean.Elab.Term.exprToSyntax n
+    let stx ← `(match $flag:term, $num:term with | true, 0 => 0 | _, _ => 1)
+    let term ← Lean.Elab.Term.elabTermEnsuringType stx (some (mkConst ``Nat))
+    Lean.Elab.Term.synthesizeSyntheticMVarsNoPostponing
+    let term ← instantiateMVars term
+    let view ← inspectExpr term
+    let some r := view.data.relations.find? (·.name == "scrutinee")
+      | throwError "missing scrutinees"
+    let #[first, second] := r.tuples | throwError "expected two scrutinees"
+    checkWithKernel (← view.certify term)
+    let moved := { second with atoms := second.atoms.set! 1 first.atoms[1]! }
+    let move (rel : JsonRelation) :=
+      if rel.id == r.id then { rel with tuples := #[first, moved] } else rel
+    let changed := { view with output.relations := view.output.relations.map (Prod.map move id) }
+    if (← observing? (changed.certify term)).isSome then
+      throwError "accepted a wrong scrutinee position"
+
 public def offset (n x : Nat) := n + x
 
--- The default command can emit this data. Both captures use one relation ID.
-#spytial 3 observing [offset 2, offset 4]
+-- An argument already supplied stays fixed, even when it equals the observed input.
+#eval show MetaM Unit from do
+  let nat := mkConst ``Nat
+  let subject := toExpr (2 : Nat)
+  let observers ← #[2, 4].mapM fun n => do
+    let arg ← mkFreshExprMVar (some nat)
+    pure (mkApp2 (mkConst ``offset) (toExpr n) arg)
+  let view ← inspectTerm subject observers
+  let #[r, s] := view.data.relations | throwError "the two observations were merged"
+  unless r.id != s.id && r.name == s.name do throwError "wrong observation IDs or names"
+  unless r.tuples[0]!.atoms[1]! != s.tuples[0]!.atoms[1]! do
+    throwError "one observation reused the other's answer"
+  checked subject view
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+    for (row, i) in view.data.relations.zipIdx do
+      let #[tuple] := row.tuples | throwError "expected one answer per observation"
+      let some (_, some value) := view.output.atoms.find? (·.1.id == tuple.atoms[1]!)
+        | throwError "missing result"
+      let n : Nat := if ← isDefEq value.term (toExpr (4 : Nat)) then 2 else 4
+      let p ← mkEq (mkApp2 (mkConst ``offset) (toExpr n) x) y
+      checkMeaning subject view (← mkAppM ``binary #[← mkLambdaFVars #[x, y] p]) i
 
+-- Can we use the proof to conclude something in Lean about the original input?
+-- First follow a computed edge. Then follow a row whose proof uses a hypothesis.
+section
+open SpytialLean.Inspection SpytialLean.Semantics
+
+private def hasEdge (d : RootedJsonDataInstance) (id a b : String) : Bool :=
+  d.data.relations.toList.any fun r =>
+    r.id == id && r.tuples.toList.any fun t => t.atoms.toList == [a, b]
+
+private theorem followObservation (d : RootedJsonDataInstance) (I : Interpretation.{1})
+    (x z : Nat) (f : Nat → Nat) (r : Nat → Nat → Prop) (call fact viaId dest : String)
+    (cert : Certified d (Value.of.{1,1} x) I)
+    (start : (d.data.atoms.toList.map JsonAtom.id).contains d.root = true)
+    (viaMem : (d.data.atoms.toList.map JsonAtom.id).contains viaId = true)
+    (stop : (d.data.atoms.toList.map JsonAtom.id).contains dest = true)
+    (first : hasEdge d call d.root viaId = true)
+    (second : hasEdge d fact viaId dest = true)
+    (fn : I.holds call = binary (fun a b => f a = b))
+    (pred : I.holds fact = binary r)
+    (last : I.atom dest = some (Value.of.{1,1} z)) : r (f x) z := by
+  let a : Node d := ⟨d.root, by simpa using start⟩
+  let b : Node d := ⟨viaId, by simpa using viaMem⟩
+  let c : Node d := ⟨dest, by simpa using stop⟩
+  let q : Query vocabulary () () := .join (.edge call rfl) (.edge fact rfl)
+  have path : q.eval (edges d) a c := by
+    refine ⟨b, ?_, ?_⟩
+    · simpa only [Query.eval, edges, hasEdge, a, b, List.any_eq_true,
+        Bool.and_eq_true, beq_iff_eq] using first
+    · simpa only [Query.eval, edges, hasEdge, b, c, List.any_eq_true,
+        Bool.and_eq_true, beq_iff_eq] using second
+  have answer := cert.query_from_root q (s := a) (t := c) rfl path
+  have target : cert.value c = Value.of.{1,1} z :=
+    Option.some.inj ((cert.atom_value c).symm.trans last)
+  simp only [q, Query.eval, Interpretation.edges, target, fn, pred, binary,
+    Relation.arg_cons] at answer
+  obtain ⟨m, ⟨y, tail, eq, h⟩, step⟩ := answer
+  simp only [List.cons.injEq, Option.some.injEq] at eq
+  obtain ⟨rfl, rfl⟩ := eq
+  simp only [Relation.result_nil] at h
+  subst y
+  simpa only [Relation.arg_cons, Relation.result_nil] using step
+
+#eval show MetaM Unit from do
+  let nat := mkConst ``Nat
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `z nat fun z => do
+  withLocalDeclD `R (← mkArrow nat (← mkArrow nat (mkSort .zero))) fun r => do
+  let f := mkApp (mkConst ``offset) (toExpr (2 : Nat))
+  let m := mkApp f x
+  withLocalDeclD `h (mkApp2 r m z) fun _ => do
+    let view ← inspectTerm x #[mkApp f (← mkFreshExprMVar (some nat))]
+    let proof ← view.certify x
+    let some call := view.data.relations.find? (·.name == "offset")
+      | throwError "no observation"
+    let some fact := view.data.relations.find? (·.name == "R")
+      | throwError "no contextual relation"
+    let #[row] := fact.tuples | throwError "expected one proved row"
+    let #[mid, dst] := row.atoms | throwError "expected a binary relation"
+    let #[d, _, interp] := (← inferType proof).getAppArgs | throwError "no certificate"
+    -- Every equality below must hold by reduction on this output. In particular, the
+    -- conclusion uses the two actual relation IDs, and the same middle ID in both rows.
+    let yes ← mkEqRefl (mkConst ``Bool.true)
+    let relation := mkApp (mkConst ``Interpretation.holds [.one]) interp
+    let value := mkApp (mkConst ``Interpretation.atom [.one]) interp
+    let claim := mkAppN (mkConst ``followObservation) #[
+      d, interp, x, z, f, r, toExpr call.id, toExpr fact.id, toExpr mid, toExpr dst,
+      proof, yes, yes, yes, yes, yes, ← mkEqRefl (mkApp relation (toExpr call.id)),
+      ← mkEqRefl (mkApp relation (toExpr fact.id)), ← mkEqRefl (mkApp value (toExpr dst))]
+    discard <| checkInspectionProof (mkApp2 r m z) claim
+    checkAxioms ``followObservation
+
+end
+
+-- Check the command and tactic boundaries, including function and predicate tables.
 set_option spytial.certifyInspection true
 
-/--
-error: spytial: could not certify this inspection
-conflicting interpretations of 'lean:head:["const","InspectionCertificateTest.offset","Nat","Nat"]'
--/
-#guard_msgs in
 #spytial 3 observing [offset 2, offset 4]
 
 example (_x : Nat) : True := by
-  fail_if_success spytial _x observing [offset 2, offset 4]
-  fail_if_success spytial.datum _x observing [offset 2, offset 4]
+  spytial _x observing [offset 2, offset 4]
   trivial
+
+private inductive Shape where
+  | first (key : Nat)
+  | second (key : Nat)
+
+private abbrev State := Nat → Nat
+private structure Holder where
+  state : State
+
+private structure Box (α β : Type) where
+  call : α → β
+  test : α → Prop
+
+local instance : SpytialIdentity Shape := .asWritten
+local instance : SpytialIdentity (Shape × Shape) := .asWritten
+local instance : SpytialIdentity Holder := .asWritten
+local instance : SpytialIdentity (Box Bool Nat) := .asWritten
+
+#spytial (Shape.first 2, Shape.second 4)
+#spytial (Holder.mk Nat.succ)
+#spytial (Box.mk (fun b : Bool => if b then 1 else 0) (fun b => b = true))
+#spytial (fun b : Bool => if b then 1 else 0)
 
 private inductive Seen : Nat → Nat → Prop where
   | zero (x : Nat) : Seen 0 x
@@ -211,6 +381,33 @@ example (α : Type u) (β : Type v) (x : α) (y : β) (R : α → β → Prop) (
 
 example (x y : Nat) (R : Nat → Nat → Prop) (_h : ∃ w, R x w ∧ R w y) : True := by
   spytial x
+  trivial
+
+-- A raw drawing remains available with checking off. With checking on, every display
+-- boundary must reject it before printing any data or creating a widget.
+public structure RawDrawing where
+  value : Nat
+
+public meta def drawRaw : CustomRelationalizer := fun _ _ => do
+  let (id, s) := (← get).freshId
+  set <| s.addAtom { id, type := "RawDrawing", label := "custom" }
+  return id
+
+spytial_relationalizer RawDrawing drawRaw
+
+set_option spytial.certifyInspection false in
+#spytial (RawDrawing.mk 1)
+
+/--
+error: spytial: could not certify this inspection
+no Lean term for atom 'custom'
+-/
+#guard_msgs in
+#spytial (RawDrawing.mk 1)
+
+example : True := by
+  fail_if_success spytial (RawDrawing.mk 1)
+  fail_if_success spytial.datum (RawDrawing.mk 1)
   trivial
 
 end InspectionCertificateTest

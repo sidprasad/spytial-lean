@@ -13,7 +13,7 @@ public meta def predicateObservationName (predicate : Expr) : MetaM String := do
   return (← ppExpr predicate).pretty
 
 /-- Captures with the same pretty-printed name can be different local declarations. -/
-public meta def predicateObservationId (predicate : Expr) (types : Array String)
+private meta def predicateObservationId (predicate : Expr) (types : Array String)
     (index : Nat) (name : String) : MetaM String := do
   let headId ← headRelationId predicate.getAppFn types
   if (← dataArgsOf predicate).isEmpty then return headId
@@ -46,12 +46,13 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
 /-- Observe proof-backed membership over a fixed set of represented atoms.
 Missing proofs leave tuples absent. Constructor search uses the retained
 evidence, so an omitted local hypothesis cannot leak back into the picture. -/
-public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
-    MetaM (JsonDataInstance × SelectorEvidence) := do
-  if predicates.isEmpty then return (ctx.di, ctx.evidence)
+public meta def observePredicates (result : InspectionResult) (datum : Expr)
+    (predicates : Array Expr) : MetaM InspectionResult := do
+  if predicates.isEmpty then return result
   withoutModifyingState <| withNewMCtxDepth do
+    let ctx : LeanSelCtx := ⟨datum, result.data, result.prov, result.evidence, result.output.root⟩
     let prepared ← preparePredicateEvidence ctx.evidence
-    let mut data := ctx.di
+    let mut relations := result.output.relations.toArray
     let mut evidence := ctx.evidence
     for (predicate, index) in predicates.zipIdx do
       let kind ← classifyLeanRel predicate
@@ -61,10 +62,14 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let types ← kind.domains.mapM sigOfType
       let name ← predicateObservationName predicate
       let id ← predicateObservationId predicate types index name
-      let existing := data.relations.findIdx? (·.id == id)
-      let relation : JsonRelation := match existing with
-        | some i => { data.relations[i]! with name }
+      let existing := relations.findIdx? (·.1.id == id)
+      let previous := existing.map fun i => relations[i]!
+      let relation : JsonRelation := match previous with
+        | some (r, _) => { r with name }
         | none => { id, name, types, tuples := #[] }
+      -- Even an empty extension has the exact predicate the user asked to observe.
+      let declarations := Inspection.Declaration.add ((previous.map Prod.snd).getD []) id
+        (.predicate predicate (List.replicate kind.domains.size .column))
       let points := columns.foldl (fun n column => n * column.size) 1
       if points > 4096 then
         throwError "observing {name} would query {points} tuples; the limit is 4096"
@@ -82,9 +87,9 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
             { ev with proofs := ev.proofs.push proof })
       let (_, (observed, updatedEvidence)) ← (visit columns.toList #[] #[]).run (relation, evidence)
       evidence := updatedEvidence
-      data := { data with relations := match existing with
-        | some index => data.relations.set! index observed
-        | none => data.relations.push observed }
-    return (data, evidence)
+      relations := match existing with
+        | some i => relations.set! i (observed, declarations)
+        | none => relations.push (observed, declarations)
+    return { result with output.relations := relations.toList, evidence }
 
 end SpytialLean

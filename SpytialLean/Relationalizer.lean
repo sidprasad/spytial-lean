@@ -3,6 +3,7 @@ module
 public import Lean
 meta import Lean.Elab.Tactic.Omega
 public meta import SpytialLean.RelationalizerCore
+public meta import SpytialLean.InspectionMeaning
 public meta import SpytialLean.TypeShape
 public meta import SpytialLean.Identity
 
@@ -10,18 +11,18 @@ namespace SpytialLean
 
 open Lean Meta
 
-/-! # The expression adapter for relationalization
+/-! # Building an inspection from a Lean term
 
-This module exposes elaborated `Lean.Expr` terms to the shared graph-building state in
-`RelationalizerCore`. It is the `MetaM` adapter, not a second graph engine. It gives every subterm a
-fresh atom, then merges occurrences with the same identity — declared per type
-by `SpytialIdentity`, the atom table keyed on `(type, identity)` under
-confirmed structural equality, never bare `Expr.hash`. No instance ⇒ the
-walker derives one; `asWritten` declines. The `Raw`/`Viewed` wrappers shift the
-ambient mode for their subtree, recognized on the *pre-whnf* type head because
-`Meta.whnf` melts the semireducible wrappers. Observations are also recognized
-pre-whnf: their source-level computation slice becomes function-graph
-relations instead of constructor structure. -/
+We keep the term each atom stands for and the meaning of each relation while we
+build the graph in `RelationalizerCore`. The widget uses `Inspection.Datum.project`.
+The checker can use the same inspection to prove what the rows say about the terms.
+
+`SpytialIdentity` determines when two occurrences share an atom. We check the
+type and the identity key for equality. The walker tries to derive an instance
+when none is available. With `asWritten` each occurrence gets its own atom.
+
+We recognize `Raw`, `Viewed` and observations before reduction. Reducing first
+could lose the identity policy for a subtree or the call we asked to observe. -/
 
 /-- How subterms of a type decide identity, resolved once per type per walk.
     The routes differ in cost: `structural` keys meta-side during the walk,
@@ -46,6 +47,15 @@ public meta structure SelectorEvidence where
   proofs : Array Expr := #[]
   deriving Inhabited
 
+/-- The output of a walk. The widget and selectors use its projection. -/
+public meta structure InspectionResult where
+  output : Inspection.Output
+  prov : Provenance
+  evidence : SelectorEvidence
+
+public meta def InspectionResult.data (result : InspectionResult) : JsonDataInstance :=
+  result.output.project.data
+
 /-- One emitted tuple, identified independently of display labels. -/
 public meta structure InspectionTuple where
   relation : String
@@ -53,6 +63,7 @@ public meta structure InspectionTuple where
   deriving ToJson, BEq, Inhabited
 
 public meta structure WalkState where
+  meanings : Inspection.Meanings := {}
   atoms : Array JsonAtom := #[]
   relations : Std.HashMap String RelationalizerCore.RelationData := {}
   nextId : Nat := 0
@@ -120,12 +131,25 @@ public meta structure WalkState where
 public meta def WalkState.toGraph (state : WalkState) : RelationalizerCore.Graph :=
   { atoms := state.atoms, relations := state.relations, nextId := state.nextId }
 
+/-- Pair the final rows with the declarations recorded at their emission sites. -/
+public meta def WalkState.finish (state : WalkState) (root : String) (proofs : Array Expr) :
+    InspectionResult :=
+  ⟨state.meanings.finish state.toGraph root, state.provenance, ⟨state.selectorTerms, proofs⟩⟩
+
+public meta def WalkState.bindAtom (s : WalkState) (id : String) (e : Expr)
+    (args : Array Expr := #[]) : WalkState :=
+  { s with meanings := s.meanings.atom id e args }
+
+public meta def WalkState.declare (s : WalkState) (id : String)
+    (meaning : Inspection.RelationMeaning) : WalkState :=
+  { s with meanings := s.meanings.declare id meaning }
+
 /-- Project the structural-identity engine from the expression walker's metadata. -/
 public meta def WalkState.toEngine (state : WalkState) :
     RelationalizerCore.Engine ExprStructEq IdentityKey :=
   { graph := state.toGraph, identities := state.identityAtoms }
 
-/-- Replace the pure graph and structural-identity state without touching adapter metadata. -/
+/-- Replace the graph and structural identities, keeping the recorded meanings. -/
 public meta def WalkState.withEngine (state : WalkState)
     (engine : RelationalizerCore.Engine ExprStructEq IdentityKey) : WalkState :=
   { state with
@@ -231,6 +255,15 @@ public meta def WalkState.addTuple (s : WalkState) (relName : String) (types : A
     (tuple : JsonTuple) (id : String := relName) : WalkState :=
   let graph := s.toGraph.addTuple relName types tuple id
   { s with relations := graph.relations }
+
+/-- A second proof of the same fact adds no row. It still has to agree about
+the meaning of the relation, so record the declaration before deduplication. -/
+public meta def WalkState.emitTuple (s : WalkState) (id name : String)
+    (meaning : Inspection.RelationMeaning) (tuple : JsonTuple) (deduplicate := true) :
+    WalkState :=
+  let s := s.declare id meaning
+  if deduplicate && s.relations[id]?.any (fun r => r.tuples.any (·.atoms == tuple.atoms)) then s
+  else s.addTuple name tuple.types tuple id
 
 /-- Add an ordinary constructor or structure field through the pure graph core. -/
 public meta def WalkState.addField (s : WalkState)
@@ -687,7 +720,7 @@ private meta def identityVerdict (tyKey e : Expr) : StateT WalkState MetaM IdVer
 /-- Register a pre-allocated atom while running the two-pass reference implementation.
 
 The production walker calls `Engine.intern` instead. The custom `.eqv` case remains
-adapter-local. -/
+local to this walk. -/
 private meta def registerIdentity (v : IdVerdict) (e : Expr) (atomId : String) :
     StateT WalkState MetaM Unit := do
   match v with
@@ -705,7 +738,7 @@ private meta def registerIdentity (v : IdVerdict) (e : Expr) (atomId : String) :
 /-- Allocate or reuse an atom through the reusable identity engine.
 
 Custom equivalence has already done its lookup in `identityVerdict`; a miss asks the core for an
-as-written allocation and is then recorded in the adapter's equivalence-group table. -/
+as-written allocation and is then recorded in the table of equivalence classes. -/
 private meta def internIdentity (v : IdVerdict) : StateT WalkState MetaM
     RelationalizerCore.Allocation := do
   match v with
@@ -739,7 +772,7 @@ private meta def holeAtom? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     let s ← get
     let (atomId, s) := s.freshId
     set (s.addAtom { id := atomId, type := typeName, label := holeLabel userName })
-    modify fun s => { s with mvarAtoms := s.mvarAtoms.insert mvarId atomId }
+    modify fun s => { s.bindAtom atomId e with mvarAtoms := s.mvarAtoms.insert mvarId atomId }
     return some atomId
   | .fvar fvarId =>
     if let some id := (← get).fvarAtoms[fvarId]? then return some id
@@ -759,7 +792,7 @@ private meta def holeAtom? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     let s ← get
     let (atomId, s) := s.freshId
     set (s.addAtom { id := atomId, type := typeName, label := hypLabel userName })
-    modify fun s => { s with fvarAtoms := s.fvarAtoms.insert fvarId atomId }
+    modify fun s => { s.bindAtom atomId e with fvarAtoms := s.fvarAtoms.insert fvarId atomId }
     return some atomId
   | _ => return none
 
@@ -872,14 +905,18 @@ public meta def dataArgsOf (e : Expr) : MetaM (Array Expr) := do
 
 /-- Read a named application as a point in the function's graph. Constructors
     are values, not functions being observed. -/
-public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr)) := do
+public meta def graphColumns? (side : Expr) : MetaM (Option (String × Array Nat)) := do
   let head := side.getAppFn
   if let .const n _ := head then
     if (← getEnv).find? n matches some (.ctorInfo _) then return none
   let some name ← relationHeadName? head | return none
-  let args ← dataArgsOf side
-  if args.isEmpty then return none
-  return some (name, args)
+  let columns ← dataArgumentIndexesOf side
+  if columns.isEmpty then return none
+  return some (name, columns)
+
+public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr)) := do
+  let some (name, columns) ← graphColumns? side | return none
+  return some (name, columns.map (side.getAppArgs[·]!))
 
 /-- Identity of a named function/proposition, separate from its short selector name.
 Column signatures distinguish retained instantiations; local heads use their declaration indices
@@ -955,14 +992,13 @@ public meta def observedGraphSide? (cfg : WalkConfig) (expression : Expr) :
   unless ← dependsOnObservation cfg expression do return none
   return some side
 
-/-- Replace an observation's explicit argument, preserving elaborated implicit arguments. -/
-private meta def observationAt (observation argument value : Expr) : Expr :=
-  mkAppN observation.getAppFn <| observation.getAppArgs.map fun applicationArgument =>
-    if applicationArgument.equal argument then value else applicationArgument
+/-- Keep every supplied argument fixed, even if it equals the argument we are replacing. -/
+private meta def observationAt (observation : Expr) (i : Nat) (value : Expr) : Expr :=
+  mkAppN observation.getAppFn (observation.getAppArgs.set! i value)
 
 /-- Find the explicit argument introduced by a unary observation template.
     Taking the last explicit argument also supports partially applied observers. -/
-public meta def observationArgumentIndex? (observation : Expr) : MetaM (Option Nat) := do
+private meta def observationArgumentIndex? (observation : Expr) : MetaM (Option Nat) := do
   let arguments := observation.getAppArgs
   let parameterInfo := (← getFunInfoNArgs observation.getAppFn arguments.size).paramInfo
   let mut position? := none
@@ -974,10 +1010,6 @@ public meta def observationArgumentIndex? (observation : Expr) : MetaM (Option N
   if (← Meta.isClass? (← inferType argument)).isSome then return none
   return some i
 
-private meta def observationArgument? (observation : Expr) : MetaM (Option Expr) := do
-  let some i ← observationArgumentIndex? observation | return none
-  return observation.getAppArgs[i]?
-
 /-- Freshen an observation template for one value, then use the value's type to
     instantiate the observer's implicit arguments and universe levels. -/
 private meta def instantiateObservationAt? (observation value : Expr) : MetaM (Option Expr) := do
@@ -985,16 +1017,17 @@ private meta def instantiateObservationAt? (observation value : Expr) : MetaM (O
     let template ← abstractMVars observation
     withNewMCtxDepth do
       let (templateMVars, _, observation) ← openAbstractMVarsResult template
-      let some argument ← observationArgument? observation | return none
+      let some i ← observationArgumentIndex? observation | return none
+      let argument := observation.getAppArgs[i]!
       unless ← isDefEqGuarded (← inferType value) (← inferType argument) do return none
-      let application ← instantiateMVars (observationAt observation argument value)
+      let application ← instantiateMVars (observationAt observation i value)
       if application.hasLevelMVar then return none
       let remainingMVars ← getMVars application
       if templateMVars.any fun mvar => remainingMVars.contains mvar.mvarId! then return none
       return some application
 
 /-- Specialize each unary observer to the represented values it accepts. -/
-public meta def observationApplications (observations values : Array Expr) :
+private meta def observationApplications (observations values : Array Expr) :
     MetaM (Array Expr) := do
   let mut applications := #[]
   for observation in observations do
@@ -1043,10 +1076,11 @@ private meta def observationMethods (cfg : WalkConfig) (simprocs : Simp.Simprocs
       -- constant can unfold on it: for a local observer, simp would fold
       -- `Nat.succ k` back into `k + 1` and repeat this rewrite without end.
       if hasObservedHead cfg e && e.getAppFn.isConst then
-        if let some argument ← observationArgument? e then
+        if let some i ← observationArgumentIndex? e then
+          let argument := e.getAppArgs[i]!
           let value ← withTransparency .default <| whnf argument
           unless value.equal argument do
-            return .visit { expr := observationAt e argument value }
+            return .visit { expr := observationAt e i value }
       methods.pre e }
 
 /-- Recognize the `Nat` additions supported by observation normalization. This
@@ -1331,7 +1365,7 @@ private meta def addSymbolicObservationAtom (cfg : WalkConfig) (e : Expr) (label
   let type ← sigOfType (← inferType e)
   let state ← get
   let (id, state) := state.freshId
-  let state := { (state.addAtom { id, type, label }) with
+  let state := { (state.addAtom { id, type, label }).bindAtom id e with
     applicationAtoms := state.applicationAtoms.insert ⟨e⟩ id
     generatedAtoms := state.generatedAtoms.insert id }
   set <| if cfg.recordSelectorTerms then state.rememberSelectorTerm e id else state
@@ -1537,7 +1571,8 @@ private meta def emitFunctionGraph? (cfg : WalkConfig)
     (recurse : Expr → StateT WalkState MetaM String) (e : Expr) (typeName atomId : String) :
     StateT WalkState MetaM Bool := do
   unless cfg.functionGraphs do return false
-  let some (relName, args) ← graphSide? e | return false
+  let some (relName, columns) ← graphColumns? e | return false
+  let args := columns.map (e.getAppArgs[·]!)
   let label ← freshUnknownLabel
   modify fun state =>
     let state := state.addAtom { id := atomId, type := typeName, label }
@@ -1553,18 +1588,11 @@ private meta def emitFunctionGraph? (cfg : WalkConfig)
   types := types.push typeName
   let tuple : JsonTuple := { atoms := ids, types }
   let relationId ← headRelationId e.getAppFn types
+  let meaning := Inspection.RelationMeaning.application e columns true
   modify fun state =>
-    let state := state.addTuple relName types tuple relationId
+    let state := state.emitTuple relationId relName meaning tuple false
     if cfg.recordFactTargets then state.rememberTuple e relationId ids else state
   return true
-
-/-- A reduced source application may already have emitted this same graph
-    point through its residual (for example after simplifying numeral syntax). -/
-private meta def addComputedTuple (id relation : String) (types ids : Array String) :
-    StateT WalkState MetaM Unit := do
-  if let some previous := (← get).relations[id]? then
-    if previous.tuples.any (·.atoms == ids) then return
-  modify fun state => state.addTuple relation types { atoms := ids, types } id
 
 /-- An evaluated application is an ordinary result expression plus the graph
     tuple connecting it to its arguments. Shared by both expression walkers. -/
@@ -1574,7 +1602,8 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   let some result := cfg.observationResults[(⟨e⟩ : ExprStructEq)]? | return none
   if result.expr.equal e then return none
   if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then return some id
-  let some (relation, arguments) ← graphSide? e | return none
+  let some (relation, columns) ← graphColumns? e | return none
+  let arguments := columns.map (e.getAppArgs[·]!)
   -- Resolve the result before minting an atom for the application. Removing
   -- this entry also guards self-referential residual rewrites.
   let nested := { cfg with observationResults := cfg.observationResults.erase ⟨e⟩ }
@@ -1594,8 +1623,9 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   ids := ids.push resultId
   types := types.push (← sigOfType (← inferType e))
   let relationId ← headRelationId e.getAppFn types
-  addComputedTuple relationId relation types ids
+  let meaning := Inspection.RelationMeaning.application e columns true
   modify fun state =>
+    let state := state.emitTuple relationId relation meaning { atoms := ids, types }
     let state := if cfg.recordFactTargets then
       state.rememberTuple e relationId ids else state
     { state with applicationAtoms := state.applicationAtoms.insert ⟨e⟩ resultId }
@@ -1605,17 +1635,22 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
     result column, and emits a tuple exactly where the proposition decides
     true. -/
 private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkState MetaM String)
-    (relName ownerSig ownerId : String) (value : Expr) : StateT WalkState MetaM Bool := do
+    (relName ownerSig ownerId : String) (ownerType value : Expr)
+    (field? : Option (Expr × Nat) := none) : StateT WalkState MetaM Bool := do
   let some plan ← tabulationPlan? (← inferType value) | return false
   unless plan.size ≤ cfg.maxTableTuples do return false
   let fn@(.lam ..) ← Meta.whnf value | return false
   let types := #[ownerSig] ++ (← plan.tailTypes.mapM (sigOfType ·))
   let relationId := fieldRelationId ownerSig relName
+  let meaning := Inspection.RelationMeaning.table field? ownerType plan.tailTypes
+    (plan.kind == .data)
+  let register := fun (s : WalkState) =>
+    (s.addRelation relName types relationId).declare relationId meaning
   let columns := plan.binders.map (·.elems.map (·.2))
   let points := plan.points
   match plan.kind with
   | .data =>
-    modify (·.addRelation relName types relationId)
+    modify register
     let ids ← columns.mapM (·.mapM recurse)
     let evaluated ← points.mapM fun pt => do
       let resId ← recurse (← Meta.whnf (mkAppN fn (pick columns pt)))
@@ -1630,7 +1665,7 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     for pt in points do
       let some verdict ← decideProp? (mkAppN fn (pick columns pt)) | return false
       if verdict then holds := holds.push pt
-    modify (·.addRelation relName types relationId)
+    modify register
     -- walk only elements a true tuple names; the two-pass reference prunes
     -- orphans
     let mut ids := columns.map (·.map fun _ => (none : Option String))
@@ -1741,7 +1776,7 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
       | none => s!"λ {binderName}"
     modify fun s => s.addAtom { id := atomId, type := typeName, label := label }
     -- No owning field here, so the function itself is column 0.
-    let _ ← tabulate? cfg recurse "maps" typeName atomId e
+    let _ ← tabulate? cfg recurse "maps" typeName atomId tyKey e
 
   | _ => do
     let typeName ← sigOfType ty
@@ -1759,12 +1794,17 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
         let ctorShortName := shortName fnName
         let binderNames := ctorDataBinderNames ci
         let dataArgs := args.extract ci.numParams args.size
+        let ctor := e.getAppFn
+        modify fun s => { s with meanings := s.meanings.openConstructor atomId e ctor args }
         emitStructure recurse atomId typeName (.ctor ctorShortName fnName.toString) <|
           dataArgs.toList.zipIdx.map fun (arg, i) => do
             let isProof ← if cfg.filterProofs then isProofArg arg else pure false
             if isProof then return none
             let fieldName := fieldRelName ctorShortName binderNames i
-            if ← tabulate? cfg recurse fieldName typeName atomId arg then return none
+            let pos := ci.numParams + i
+            if ← tabulate? cfg recurse fieldName typeName atomId tyKey arg (some (ctor, pos)) then
+              return none
+            modify (·.declare (fieldRelationId typeName fieldName) (.field ctor pos))
             return some (fieldName, arg)
       -- stuck match (iota can't fire on a hole/hypothesis discriminant):
       -- ternary scrutinee edges; motive and alternatives are plumbing
@@ -1779,8 +1819,8 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
               let posId ← recurse (mkRawNatLit i)
               let childId ← recurse discr
               let types := #[typeName, "Nat", ← columnSig typeName discr]
-              modify fun s => s.addTuple "scrutinee" types
-                { atoms := #[atomId, posId, childId], types := types }
+              modify fun s => s.emitTuple "scrutinee" "scrutinee" (.scrutinee e i discr)
+                { atoms := #[atomId, posId, childId], types }
         else
           -- partially/over-applied matcher: generic leaf
           let label ← ppLabel e
@@ -1788,16 +1828,24 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
       -- Is it a structure projection?
       else if let some tyConst := (← typeHead? ty).filter (isStructure env) then
         let fields := getStructureFields env tyConst
-        let ctor := (← getConstInfoInduct tyConst).ctors.head!
-        emitStructure recurse atomId typeName (.ctor (shortName ctor) ctor.toString)
+        let name := (← getConstInfoInduct tyConst).ctors.head!
+        let ctor := mkConst name tyKey.getAppFn.constLevels!
+        let params := tyKey.getAppArgs
+        let projections ← liftM <| fields.mapM (Meta.mkProjection e)
+        modify fun s =>
+          { s with meanings := s.meanings.openConstructor atomId e ctor (params ++ projections) }
+        emitStructure recurse atomId typeName (.ctor (shortName name) name.toString)
           (label := typeName) <|
-          fields.toList.map fun fieldName => do
-            let proj ← Meta.mkProjection e fieldName
+          fields.toList.zipIdx.map fun (fieldName, i) => do
+            let proj := projections[i]!
             let isProof ← if cfg.filterProofs then isProofArg proj else pure false
             if isProof then return none
             let projReduced ← Meta.whnf proj
             let fn := fieldName.toString (escape := false)
-            if ← tabulate? cfg recurse fn typeName atomId projReduced then return none
+            let pos := params.size + i
+            if ← tabulate? cfg recurse fn typeName atomId tyKey projReduced (some (ctor, pos)) then
+              return none
+            modify (·.declare (fieldRelationId typeName fn) (.field ctor pos))
             return some (fn, projReduced)
       else do
         unless ← emitFunctionGraph? cfg recurse e typeName atomId do
@@ -1874,7 +1922,7 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
   let .fresh atomId := allocation
     | unreachable!
   let s ← get
-  set { s with
+  set { s.bindAtom atomId e with
     provenance := s.provenance.insert atomId e
     observationTerms := if cfg.recordTerms || !cfg.observations.isEmpty then
       s.observationTerms.push (e, atomId) else s.observationTerms
@@ -1900,9 +1948,14 @@ private meta def tupleStartsWith (tuple : JsonTuple) (initial : Array String) : 
     supplies the function name, while `result` and `arguments` may include
     refinements known by a caller. -/
 public meta def addObservation (cfg : WalkConfig) (source result : Expr)
-    (arguments : Array Expr) (anchors : Array (Expr × String)) :
+    (arguments : Array Expr) (anchors : Array (Expr × String)) (index : Nat := 0) :
     StateT WalkState MetaM Unit := do
-  let some (relation, _) ← graphSide? source | return
+  let some (relation, positions) ← graphColumns? source | return
+  let columns ← if arguments.size == 1 then do
+    let some i ← observationArgumentIndex? source
+      | throwError "spytial: missing observation argument"
+    pure #[i]
+  else pure positions
   let mut atomIds := #[]
   let mut types := #[]
   for argument in arguments do
@@ -1913,7 +1966,9 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
     types := types.push (← sigOfType (← inferType argument))
   let resultType := ← sigOfType (← inferType result)
   types := types.push resultType
-  let relationId ← headRelationId source.getAppFn types
+  -- Keep the selector name, but don't reuse another partial application's answer.
+  let headId ← headRelationId source.getAppFn types
+  let relationId := if columns == positions then headId else s!"{headId}:function:{index}"
   let reducedResult ← match cfg.observationResults[(⟨result⟩ : ExprStructEq)]? with
     | some normalized => pure normalized.expr
     | none => pure result
@@ -1946,10 +2001,8 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
   atomIds := atomIds.push resultId
   if cfg.recordFactTargets then
     modify (·.rememberTuple source relationId atomIds)
-  let state ← get
-  if let some stored := state.relations[relationId]? then
-    if stored.tuples.any (fun tuple => tuple.atoms == atomIds) then return
-  modify fun state => state.addTuple relation types { atoms := atomIds, types } relationId
+  let meaning := Inspection.RelationMeaning.application source columns true
+  modify fun state => state.emitTuple relationId relation meaning { atoms := atomIds, types }
 
 /-- Extend the current datum with each requested function's graph over the
     represented values of its domain type. The domain is snapshotted before
@@ -1961,17 +2014,16 @@ public meta def addActiveDomainObservations (cfg : WalkConfig)
     cfg.observationDomain.all fun domain => domain.any fun original =>
       original.equal value ||
         (cfg.observationResults[(⟨original⟩ : ExprStructEq)]?).any (·.expr.equal value)
-  for observation in observations do
+  for (observation, index) in observations.zipIdx do
     let some _ ← graphSide? observation | continue
     for (value, atomId) in activeDomain do
       let some application ← liftM <| instantiateObservationAt? observation value | continue
-      addObservation cfg application application #[value] #[(value, atomId)]
+      addObservation cfg application application #[value] #[(value, atomId)] index
 
 /-- The production walk, retaining its root as well as selector/provenance metadata. Consumers
 that certify reconstruction must check this exact datum, rather than running a second walk. -/
-public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := {})
-    (observations : Array Expr := #[]) :
-    MetaM (RootedJsonDataInstance × Provenance × SelectorEvidence) :=
+public meta def inspectExpr (e : Expr) (cfg : WalkConfig := {})
+    (observations : Array Expr := #[]) : MetaM InspectionResult :=
   withoutModifyingEnv do
     let mut observationAwareConfig := { cfg with observations, recordSelectorTerms := true }
     unless observations.isEmpty do
@@ -1983,9 +2035,15 @@ public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := 
       let observationConfig := { observationAwareConfig with functionGraphs := true }
       addActiveDomainObservations observationConfig observations
       return root
-    return (⟨root, state.toDataInstance⟩, state.provenance, {
-      terms := state.selectorTerms
-      proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
+    let proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?)
+    return state.finish root proofs
+
+/-- Existing callers that only use the displayed data and selector evidence. -/
+public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := {})
+    (observations : Array Expr := #[]) :
+    MetaM (RootedJsonDataInstance × Provenance × SelectorEvidence) := do
+  let result ← inspectExpr e cfg observations
+  return (result.output.project, result.prov, result.evidence)
 
 /-- Walk an expression and produce a complete data instance, keeping the
     subterm each atom was walked from (see `Provenance`).

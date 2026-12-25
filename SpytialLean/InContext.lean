@@ -30,8 +30,17 @@ private meta def isNegation (proposition : Expr) : Bool :=
     `head` retains declaration/free-variable identity even when two heads share a display name. -/
 public meta structure PropTupleShape where
   relation : String
-  head : Expr
-  arguments : Array Expr
+  application : Expr
+  columns : Array Nat
+  result? : Option Expr := none
+
+public meta def PropTupleShape.head (s : PropTupleShape) : Expr := s.application.getAppFn
+
+public meta def PropTupleShape.arguments (s : PropTupleShape) : Array Expr :=
+  let args := s.columns.map (s.application.getAppArgs[·]!)
+  match s.result? with
+  | none => args
+  | some result => args.push result
 
 /-- The positive relation represented by a known proposition. Equations with a
     named application become function-graph tuples. Negative and disjunctive
@@ -40,15 +49,15 @@ public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleSh
   unless ← isProp proposition do return none
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
-    if let some (name, args) ← graphSide? domain then
-      return some { relation := name, head := domain.getAppFn, arguments := args.push result }
-    if let some (name, args) ← graphSide? result then
-      return some { relation := name, head := result.getAppFn, arguments := args.push domain }
+    if let some (name, columns) ← graphColumns? domain then
+      return some ⟨name, domain, columns, some result⟩
+    if let some (name, columns) ← graphColumns? result then
+      return some ⟨name, result, columns, some domain⟩
   if isNegation proposition then return none
   let some name ← propRelName? proposition.getAppFn | return none
-  let args ← dataArgsOf proposition
-  if args.isEmpty then return none
-  return some { relation := name, head := proposition.getAppFn, arguments := args }
+  let columns ← dataArgumentIndexesOf proposition
+  if columns.isEmpty then return none
+  return some ⟨name, proposition, columns, none⟩
 
 /-- An equality that supplies visible structure for a local variable. An
     equation involving a named application remains a relation instead. -/
@@ -209,7 +218,7 @@ private meta def addWitnesses (context : InspectionContext) (recordObservationTe
       type := ← sigOfType (← inferType witness)
       label
     }
-    set <| ({ state.addAtom atom with
+    set <| ({ (state.addAtom atom).bindAtom atomId witness with
       applicationAtoms :=
         (state.applicationAtoms.insert ⟨witness⟩ atomId).insert ⟨reduced⟩ atomId
       generatedAtoms := state.generatedAtoms.insert atomId
@@ -239,10 +248,9 @@ private meta def walkFact (cfg : WalkConfig)
     if !cfg.observations.any (fun observation => observation.getAppFn.equal shape.head) then
       pure none
     else
-      let some (_, lhs, rhs) := proposition.eq? | pure none
-      let source := if lhs.getAppFn.equal shape.head then lhs else rhs
-      let source ← contextArgument cfg source
-      pure (← get).applicationAtoms[(⟨source⟩ : ExprStructEq)]?
+      if shape.result?.isNone then pure none else do
+        let source ← contextArgument cfg shape.application
+        pure (← get).applicationAtoms[(⟨source⟩ : ExprStructEq)]?
   let mut anchors := initialAnchors
   let mut atomIds := #[]
   let mut types := #[]
@@ -272,9 +280,9 @@ private meta def walkFact (cfg : WalkConfig)
     modify fun state => state.rememberSelectorTerm rawArgument atomId
   -- An observation may already have emitted the graph point established by
   -- this equation. Relations contain tuples, not one copy per justification.
-  unless ((← get).relations[relationId]?).any (fun stored =>
-      stored.tuples.any (·.atoms == atomIds)) do
-    modify fun state => state.addTuple relation types { atoms := atomIds, types } relationId
+  let meaning := Inspection.RelationMeaning.application shape.application shape.columns
+    shape.result?.isSome
+  modify fun state => state.emitTuple relationId relation meaning { atoms := atomIds, types }
   if cfg.recordFactTargets then
     modify (·.rememberTuple proposition relationId atomIds)
   return anchors
@@ -433,7 +441,7 @@ private meta def addEquationResults (context : InspectionContext) (config : Walk
 private meta def relationalizeContextInspection (context : InspectionContext)
     (baseConfig : WalkConfig := {}) (observations : Array Expr := #[])
     (selectedRoot? : Option Expr := none) :
-    MetaM (JsonDataInstance × Provenance × Expr × InspectedValue × SelectorEvidence) :=
+    MetaM (InspectionResult × Expr × InspectedValue) :=
   withoutModifyingEnv <| withLCtx context.scope context.localInstances do
     -- Programmatic callers can construct the record. Validate their proof terms too;
     -- the record's type is not a replacement for checking evidence.
@@ -496,18 +504,15 @@ private meta def relationalizeContextInspection (context : InspectionContext)
       generatedAtoms := generated.map (·.id)
       placeholders := generated.filterMap fun atom =>
         if state.generatedLabels.contains atom.label then some atom.label else none }
-    return (state.toDataInstance, state.provenance,
-      substituteKnown refinements 8 context.root, inspection, {
-        terms := state.selectorTerms
-        proofs := context.proofs ++
-          config.observationResults.toArray.filterMap (·.2.proof?) })
+    let proofs := context.proofs ++ config.observationResults.toArray.filterMap (·.2.proof?)
+    return (state.finish rootId proofs, substituteKnown refinements 8 context.root, inspection)
 
 /-- Translate context knowledge, preserving the original data/provenance API. -/
 public meta def relationalizeContextWithProvenance (context : InspectionContext)
     (baseConfig : WalkConfig := {}) (observations : Array Expr := #[]) :
     MetaM (JsonDataInstance × Provenance × Expr) := do
-  let (data, prov, datum, _, _) ← relationalizeContextInspection context baseConfig observations
-  return (data, prov, datum)
+  let (result, datum, _) ← relationalizeContextInspection context baseConfig observations
+  return (result.data, result.prov, datum)
 
 /-- `relationalizeContextWithProvenance`, data only. -/
 public meta def relationalizeContext (context : InspectionContext)
@@ -522,17 +527,12 @@ public meta structure ContextViewStatus where
   deriving Inhabited
 
 /-- A prepared context together with its relational inspection. -/
-public meta structure ContextView where
+public meta structure ContextView extends InspectionResult where
   context : InspectionContext
-  data : JsonDataInstance
-  /-- The subterm behind each atom, for raw Lean selectors. -/
-  prov : Provenance
   /-- The value a raw Lean selector's `Spytial.Sel` form receives: the root
       with its known refinements substituted. -/
   datum : Expr
   inspection : InspectedValue
-  /-- Terms and certified evidence interpreting the atoms in `data`. -/
-  evidence : SelectorEvidence
 
 /-- Local names and their definitions have one spelling for relevance
     matching. This does not unfold observed functions or change their proofs. -/
@@ -678,12 +678,13 @@ public meta def inspectPreparedContext (subject : Expr) (context : InspectionCon
     let context ← if inspectionConfig.rootOnly && !(← isProp (← inferType subject)) then
       projectToRepresentation context walkConfig observations
     else pure context
-    let (data, prov, datum, inspection, evidence) ←
+    let (result, datum, inspection) ←
       relationalizeContextInspection context walkConfig observations (some subject)
-    let (data, evidence) ← observePredicates ⟨datum, data, prov, evidence, inspection.root⟩ predicates
-    let inspection := { inspection with term := (← ppExpr subject).pretty }
+    let result ← observePredicates result datum predicates
+    let inspection := { inspection with
+      root := result.output.root, term := (← ppExpr subject).pretty }
     return ({ truncated := context.truncated },
-      some { context, data, prov, datum, inspection, evidence })
+      some { toInspectionResult := result, context, datum, inspection })
 
 /-- Enrich the local context with standard proof-producing operations, then select and interpret
     the evidence relevant to this inspection. The caller's proof state is unchanged. -/

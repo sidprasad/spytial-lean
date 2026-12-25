@@ -15,6 +15,10 @@ structure SimpleGraph where
   vertices : List String
   edges : List (String × String)
 
+abbrev SimpleGraph.vertex (g : SimpleGraph) (v : String) : Prop := v ∈ g.vertices
+
+abbrev SimpleGraph.edge (g : SimpleGraph) (x y : String) : Prop := (x, y) ∈ g.edges
+
 /-- Custom relationalizer for SimpleGraph.
     Instead of showing the internal List structure, creates a node per
     vertex and an edge per (src, dst) pair. -/
@@ -25,11 +29,16 @@ def relationalizeSimpleGraph : CustomRelationalizer := fun e _walkExpr => do
   let verticesExpr ← Meta.whnf (← Meta.mkProjection e `vertices)
   let edgesExpr ← Meta.whnf (← Meta.mkProjection e `edges)
 
+  -- A vertex row includes its graph. An edge row refers to this particular graph.
+  let vertex := Inspection.RelationMeaning.predicate (mkConst ``SimpleGraph.vertex)
+    [.column, .column]
+  let edge := Inspection.RelationMeaning.predicate (mkApp (mkConst ``SimpleGraph.edge) e)
+    [.column, .column]
+
   -- Create the root graph atom
   let s ← get
   let (graphId, s) := s.freshId
-  set s
-  modify fun s => s.addAtom { id := graphId, type := "SimpleGraph", label := "graph" }
+  set <| (s.bindAtom graphId e).addAtom { id := graphId, type := "SimpleGraph", label := "graph" }
 
   -- Walk vertices as a list, collecting atom IDs keyed by label
   let mut vertexIds : Std.HashMap String String := {}
@@ -44,9 +53,8 @@ def relationalizeSimpleGraph : CustomRelationalizer := fun e _walkExpr => do
         let label ← ppLabel headExpr
         let s ← get
         let (vid, s) := s.freshId
-        set s
-        modify fun s => s.addAtom { id := vid, type := "vertex", label := label }
-        modify fun s => s.addTuple "vertex" #["SimpleGraph", "vertex"]
+        set <| (s.bindAtom vid headExpr).addAtom { id := vid, type := "vertex", label }
+        modify fun s => s.emitTuple "vertex" "vertex" vertex
           { atoms := #[graphId, vid], types := #["SimpleGraph", "vertex"] }
         vertexIds := vertexIds.insert label vid
         cur := args[2]!
@@ -69,7 +77,7 @@ def relationalizeSimpleGraph : CustomRelationalizer := fun e _walkExpr => do
         let dstLabel ← ppLabel dstExpr
         -- Look up vertex atom IDs
         if let (some srcId, some dstId) := (vertexIds.get? srcLabel, vertexIds.get? dstLabel) then
-          modify fun s => s.addTuple "edge" #["vertex", "vertex"]
+          modify fun s => s.emitTuple "edge" "edge" edge
             { atoms := #[srcId, dstId], types := #["vertex", "vertex"] }
         cur := args[2]!
       else break
@@ -87,5 +95,6 @@ def myGraph : SimpleGraph :=
     edges := [("A", "B"), ("B", "C"), ("C", "A"), ("A", "D")] }
 
 -- Should show: 4 vertex nodes + 4 directed edges, not the internal List structure
+set_option spytial.certifyInspection true
 #spytial myGraph
 #spytial.datum myGraph

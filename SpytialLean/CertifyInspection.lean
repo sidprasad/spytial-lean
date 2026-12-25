@@ -3,14 +3,14 @@ module
 public meta import SpytialLean.InContext
 public meta import SpytialLean.Reify
 public import SpytialLean.InspectionCertificate
+meta import SpytialLean.InspectionCertificate
 
 /-!
 # Checking an actual inspection
 
-Proof search can supply evidence. We still have to recover a Lean proposition from
-the final row, using the same interpretation of each ID throughout the datum.
-We check that proposition in the original context. In particular we never rerun
-the walker to get an easier datum to certify.
+We check that each row says something true about the terms its atoms stand for.
+The walker has already told us which function, predicate, constructor or field the
+row describes. We need the context for proofs, never to guess the relation.
 -/
 
 namespace SpytialLean
@@ -30,144 +30,154 @@ private def pack (level : Level) (term : Expr) : MetaM Expr := do
   let type ← inferType term
   return mkApp2 (mkConst ``Value.of [level, ← getLevel type]) type term
 
+/-- A hypothesis can name an observation by the call we wrote, while its row uses
+the computed result. Transport that hypothesis along the proved argument equalities. -/
+private def transport? (evidence : PredicateEvidence) (p : Expr) : MetaM (Option Expr) := do
+  for (fact, proof) in evidence.facts do
+    unless fact.getAppFn.equal p.getAppFn && fact.getAppNumArgs == p.getAppNumArgs do continue
+    let candidate ← observing? do
+      let mut same ← mkEqRefl fact.getAppFn
+      for x in fact.getAppArgs, y in p.getAppArgs do
+        let eq ← if ← isDefEq x y then mkEqRefl x else do
+          let some h ← provePredicate? evidence (← mkEq x y) | failure
+          pure h
+        same ← mkCongr same eq
+      checkPredicateProof p (← mkEqMP same proof)
+    if candidate.isSome then return candidate
+  return none
+
 private def prove (evidence : PredicateEvidence) (p : Expr) : MetaM Expr := do
   if let some (_, lhs, rhs) := p.eq? then
     if ← isDefEq lhs rhs then return ← mkEqRefl lhs
   if let some proof ← provePredicate? evidence p then return proof
+  -- The inspection may have unfolded a local definition before using a hypothesis.
+  let expanded ← zetaReduce p
+  unless expanded.equal p do
+    if let some proof ← provePredicate? evidence expanded then return proof
+  if let some proof ← transport? evidence p then return proof
+  -- A closed predicate can compute by its Decidable instance. Check the proof,
+  -- even when the table itself was produced by compiled evaluation.
+  unless p.hasFVar || p.hasMVar do
+    if let some proof ← observing? (do checkPredicateProof p (← mkDecideProof p)) then
+      return proof
+  if p.isAppOf ``LE.le || p.isAppOf ``LT.lt then
+    if let .proved proof ← proveArithmetic (evidence.facts.map Prod.snd) p then return proof
   throwError "could not prove {p} using the retained evidence"
 
-/-- Abstract the argument positions, including repeated occurrences, independently. -/
+private def column (level : Level) (type : Expr) (body : Expr → MetaM Expr) : MetaM Expr :=
+  withLocalDeclD `x type fun x => do
+    let rest ← body x
+    let arg := mkConst ``Relation.arg [level, ← getLevel type]
+    return mkApp2 arg type (← mkLambdaFVars #[x] rest)
+
+/-- Bind the columns of a constructor, field or finite table. -/
 private def relation (level : Level) (types : List Expr) (body : Array Expr → MetaM Expr)
     (args : Array Expr := #[]) : MetaM Expr := do
   match types with
   | [] => return mkApp (mkConst ``Relation.result [level]) (← body args)
   | type :: types =>
-    withLocalDeclD `x type fun x => do
-      let rest ← relation level types body (args.push x)
-      let arg := mkConst ``Relation.arg [level, ← getLevel type]
-      return mkApp2 arg type (← mkLambdaFVars #[x] rest)
+    column level type fun x => relation level types body (args.push x)
 
-private abbrev Table := Std.HashMap String Expr
-
-private def lookup (table : Table) (id : String) : MetaM Expr := do
-  let some term := table[id]? | throwError "no interpretation for '{id}'"
-  return term
-
-private def record (table : Table) (id : String) (meaning : Expr) : MetaM Table := do
-  if let some prior := table[id]? then
-    unless ← isDefEq prior meaning do
-      throwError "conflicting interpretations of '{id}'"
-    return table
-  return table.insert id meaning
-
-/-- Keep the implicit parameters of the Lean head fixed. In a function graph the
-last column is the result, so the proposition we must prove is an equality. -/
-private def application (level : Level) (emitted : Array String) (table : Table) (app : Expr)
-    (graph : Bool) (observed := false) : MetaM Table := do
-  let positions ← if observed then do
-    let some i ← observationArgumentIndex? app | pure #[]
-    pure #[i]
-  else dataArgumentIndexesOf app
-  if positions.isEmpty then return table
-  let original := app.getAppArgs
-  let mut types ← positions.mapM fun i => inferType original[i]!
-  if graph then types := types.push (← inferType app)
-  let id ← headRelationId app.getAppFn (← types.mapM sigOfType)
-  unless emitted.contains id do return table
-  let meaning ← relation level types.toList fun args => do
-    let mut terms := original
-    for i in positions, x in args do terms := terms.set! i x
-    let p := mkAppN app.getAppFn terms
-    if graph then mkEq p args.back! else pure p
-  record table id meaning
-
-/-- A constructor ID can occur at several instantiations in the same datum.
-Quantify over all its arguments, including the parameters. A field row also
-identifies the selected argument with the reported child. -/
-private def constructorRelation (level : Level) (ctor : Expr) (field? : Option Nat) :
+/-- Read the type of each argument after applying the earlier ones. In particular,
+a later column can depend on the value of an earlier column in this same row. -/
+private def application (level : Level) (fn : Expr) (args : List Argument) (graph : Bool) :
     MetaM Expr := do
+  match args with
+  | .fixed x :: rest => application level (mkApp fn x) rest graph
+  | .column :: rest =>
+    let .forallE _ type _ _ ← whnf (← inferType fn)
+      | throwError "too many input columns for {fn}"
+    column level type fun x => application level (mkApp fn x) rest graph
+  | [] =>
+    if graph then relation level [← inferType fn] fun xs => mkEq fn.headBeta xs[0]!
+    else return mkApp (mkConst ``Relation.result [level]) fn.headBeta
+
+/-- Constructor arguments supply the witnesses for both membership and field rows.
+They include the type parameters, so a field can occur at several instantiations. -/
+private def withConstructor (level : Level) (ctor : Expr)
+    (body : Array Expr → Expr → MetaM Expr) : MetaM Expr := do
   forallTelescope (← inferType ctor) fun args owner => do
-    let types ← field?.toList.mapM fun i => inferType args[i]!
-    let mut body ← relation level (owner :: types) fun values => do
-      let p ← mkEq values[0]! (mkAppN ctor args)
-      let some i := field? | return p
-      return mkAnd p (← mkEq args[i]! values[1]!)
+    let mut p ← body args owner
     for x in args.reverse do
       let type ← inferType x
       let witness := mkConst ``Relation.witness [level, ← getLevel type]
-      body := mkApp2 witness type (← mkLambdaFVars #[x] body)
-    return body
+      p := mkApp2 witness type (← mkLambdaFVars #[x] p)
+    return p
 
-private def constructorView? (term : Expr) :
-    MetaM (Option (ConstructorVal × Expr × Array Expr)) := do
-  let term ← whnf term
-  let .const name _ := term.getAppFn | return none
-  let some (.ctorInfo ci) := (← getEnv).find? name | return none
-  let args := term.getAppArgs
-  unless args.size == ci.numParams + ci.numFields do return none
-  return some (ci, term.getAppFn, args)
+private def call (fn : Expr) (args : Array Expr) (function : Bool) : MetaM Expr := do
+  if function then mkEq (mkAppN fn args.pop).headBeta args.back!
+  else return (mkAppN fn args).headBeta
 
-private def structuralSymbols (level : Level) (view : LeanSelCtx) (atoms : Table) :
-    MetaM Table := do
-  let mut out : Table := {}
-  let emitted := view.di.relations.map (·.id)
-  for a in view.di.atoms do
-    let term ← lookup atoms a.id
-    let some (ci, ctor, _) ← constructorView? term | continue
-    let type ← inferType term
-    let id := constructorRelationId ci.name.toString
-    if emitted.contains id then
-      out ← record out id (← constructorRelation level ctor none)
-    for i in [:ci.numFields] do
-      let name := fieldRelName (shortName ci.name) (ctorDataBinderNames ci) i
-      let key := fieldRelationId (← sigOfType type) name
-      if emitted.contains key then
-        out ← record out key (← constructorRelation level ctor (some (ci.numParams + i)))
-  return out
+/-- Quote the meaning we saved when we drew the relation. There is no search for a
+predicate with a matching name or a proposition that might have generated this row. -/
+private def quoteMeaning (level : Level) : RelationMeaning → MetaM Expr
+  | .predicate p args => application level p args false
+  | .function f args => application level f args true
+  | .constructor ctor =>
+    withConstructor level ctor fun args owner =>
+      relation level [owner] fun xs => mkEq xs[0]! (mkAppN ctor args)
+  | .field ctor i =>
+    withConstructor level ctor fun args owner => do
+      relation level [owner, ← inferType args[i]!] fun xs => do
+        return mkAnd (← mkEq xs[0]! (mkAppN ctor args)) (← mkEq args[i]! xs[1]!)
+  | .scrutinee e i arg => do
+    -- For a match that is stuck we know which term it inspects at each position.
+    relation level [← inferType e, mkConst ``Nat, ← inferType arg] fun xs => do
+      return mkAnd (← mkEq xs[0]! e)
+        (mkAnd (← mkEq xs[1]! (toExpr i)) (← mkEq xs[2]! arg))
+  | .table none owner types function =>
+    relation level (owner :: types.toList) fun xs => call xs[0]! (xs.extract 1 xs.size) function
+  | .table (some (ctor, i)) _ types function =>
+    withConstructor level ctor fun args owner => do
+      -- A field's domain may refer to the constructor parameters bound above.
+      let arity := if function then types.size - 1 else types.size
+      forallBoundedTelescope (← inferType args[i]!) (some arity) (whnfType := true)
+          fun inputs range => do
+        let domains ← inputs.mapM inferType
+        let columns := if function then domains.push range else domains
+        relation level (owner :: columns.toList) fun xs => do
+          return mkAnd (← mkEq xs[0]! (mkAppN ctor args))
+            (← call args[i]! (xs.extract 1 xs.size) function)
 
-private def symbols (level : Level) (view : LeanSelCtx) (atoms : Table)
-    (observations predicates : Array Expr) : MetaM Table := do
-  let emitted := view.di.relations.map (·.id)
-  let mut out ← structuralSymbols level view atoms
-  for proof in view.evidence.proofs do
-    let p ← instantiateMVars (← inferType proof)
-    let some shape ← propTupleShape? p | continue
-    if let some (_, left, right) := p.eq? then
-      if left.getAppFn.equal shape.head then
-        out ← application level emitted out left true
-        continue
-      if right.getAppFn.equal shape.head then
-        out ← application level emitted out right true
-        continue
-    out ← application level emitted out p false
-  for (term, _) in view.evidence.terms do
-    if (← graphSide? term).isSome then out ← application level emitted out term true
-  let values ← view.di.atoms.mapM fun a => lookup atoms a.id
-  for app in ← observationApplications observations values do
-    out ← application level emitted out app true true
-  for (predicate, index) in predicates.zipIdx do
-    let domains := (← classifyLeanRel predicate).domains
-    let id ← predicateObservationId predicate (← domains.mapM sigOfType) index
-      (← predicateObservationName predicate)
-    unless emitted.contains id do continue
-    out ← record out id (← relation level domains.toList fun args => pure (mkAppN predicate args))
-  return out
+private def columnTypes : RelationMeaning → MetaM (Array Expr)
+  | .predicate f _ | .function f _ => return #[← inferType f]
+  | .table _ owner ds _ => return ds.push owner
+  | .constructor _ | .field .. | .scrutinee .. => return #[]
 
-/-- An alias must denote the atom it shares. In particular identity keys alone do
-not entitle us to substitute one Lean term for another. -/
-private def representatives (view : LeanSelCtx) (evidence : PredicateEvidence) : MetaM Table := do
-  let mut out := view.prov
-  for (term, id) in view.evidence.terms do
-    if let some prior := out[id]? then
-      unless ← isDefEq term prior do
-        discard <| prove evidence (← mkEq term prior)
-    else
-      out := out.insert id term
-  return out
+/-- A field may occur on several constructors of one datatype. A matching
+display label on two unrelated types is insufficient. -/
+private def fieldName? : RelationMeaning → MetaM (Option (Name × String))
+  | .field ctor i | .table (some (ctor, i)) .. => do
+    let info ← getConstInfoCtor ctor.constName!
+    let name := fieldRelName (shortName info.name) (ctorDataBinderNames info) (i - info.numParams)
+    return some (info.induct, name)
+  | _ => pure none
 
-private def dictionary (type : Expr) (entries : Array (String × Expr)) : MetaM Expr := do
-  let pairs ← entries.mapM fun (key, value) => mkAppM ``Prod.mk #[toExpr key, value]
-  mkListLit (← mkAppM ``Prod #[mkConst ``String, type]) pairs.toList
+private def quoteRelation (level : Level) (r : JsonRelation) (entries : List Declaration) :
+    MetaM Expr := do
+  let first :: rest := entries | throwError "no Lean meaning for relation '{r.name}'"
+  unless first.id == r.id do throwError "the ID of relation '{r.name}' changed"
+  let mut p ← quoteMeaning level first.meaning
+  for entry in rest do
+    unless entry.id == r.id do throwError "the ID of relation '{r.name}' changed"
+    let q ← quoteMeaning level entry.meaning
+    if ← isDefEq p q then continue
+    unless (first.meaning, entry.meaning) matches (.scrutinee .., .scrutinee ..) do
+      let field ← fieldName? first.meaning
+      unless field.isSome && field == (← fieldName? entry.meaning) do
+        throwError "the rows of '{r.name}' refer to different Lean relations"
+    p := mkApp2 (mkConst ``Relation.union [level]) q p
+  return p
+
+private abbrev Atoms := Std.HashMap String AtomMeaning
+
+private def lookup (atoms : Atoms) (id : String) : MetaM AtomMeaning := do
+  let some atom := atoms[id]? | throwError "no Lean term for atom '{id}'"
+  return atom
+
+private def quoteEntries (type meaning : Expr) (entries : List (Expr × Expr)) : MetaM Expr := do
+  let pairs ← entries.mapM fun (key, value) => mkAppM ``Prod.mk #[key, value]
+  mkListLit (← mkAppM ``Prod #[type, meaning]) pairs
 
 /-- Consume the constructor witnesses, if any, then the columns in the order
 they occur in the output. Only columns enter the list of interpreted values. -/
@@ -197,74 +207,108 @@ private def proveRow (level : Level) (evidence : PredicateEvidence) (meaning : E
     return (mkApp5 (mkConst ``Relation.arg_intro [level, ← getLevel type]) type rest x tail proof,
       ← mkAppM ``List.cons #[head, tail])
 
+private def proveTuple (level : Level) (evidence : PredicateEvidence)
+    (args : List AtomMeaning) (p : Expr) : MetaM (Expr × Expr) := do
+  match p with
+  | .app (.app (.const ``Relation.union _) left) right =>
+    if let some (proof, xs) ← observing? (proveTuple level evidence args left) then
+      return (mkApp3 (mkConst ``Or.inl) (mkApp left xs) (mkApp right xs) proof, xs)
+    let (proof, xs) ← proveTuple level evidence args right
+    return (mkApp3 (mkConst ``Or.inr) (mkApp left xs) (mkApp right xs) proof, xs)
+  | _ =>
+    let witnesses ← do
+      if p.isAppOfArity ``Relation.witness 2 then
+        let owner :: _ := args | throwError "missing constructor"
+        pure owner.arguments.toList
+      else pure []
+    proveRow level evidence p (witnesses ++ args.map (·.term))
+
 private def every (proofs : Array Expr) : MetaM Expr :=
   mkAndIntroN (proofs.toList ++ [mkConst ``True.intro])
 
-def check (subject : Expr) (d : RootedJsonDataInstance) (prov : Provenance)
-    (retained : SelectorEvidence) (observations predicates : Array Expr) : MetaM Expr := do
-  let view : LeanSelCtx := ⟨subject, d.data, prov, retained, d.root⟩
-  let evidence ← preparePredicateEvidence view.evidence
-  let atoms ← representatives view evidence
-  let terms ← d.data.atoms.mapM fun a => lookup atoms a.id
-  let mut level := Level.one
-  for x in terms.push subject do
-    level := mkLevelMax level (← getLevel (← inferType x))
-  -- An observed predicate may have no rows and hence no atoms of its argument types.
-  for p in predicates do
-    for type in (← classifyLeanRel p).domains do
-      level := mkLevelMax level (← getLevel type)
-  level := level.normalize
-  let relations ← symbols level view atoms observations predicates
-  let values ← d.data.atoms.mapM fun a => do return (a.id, ← pack level (← lookup atoms a.id))
-  let meanings ← d.data.relations.mapM fun r => do return (r.id, ← lookup relations r.id)
-  let interp := mkApp2 (mkConst ``Interpretation.mk [level])
-    (← dictionary (mkConst ``Value [level]) values)
-    (← dictionary (mkConst ``Relation [level]) meanings)
-  let datum := toExpr d
-  let shape := mkApp2 (mkConst ``wellFormed [level]) datum interp
-  unless ← isDefEqGuarded shape (mkConst ``Bool.true) do
-    throwError "malformed atom or relation table, tuple signature, or root"
-  let root ← lookup atoms d.root
+/-- Prove the rows of the richer datum first. Apply the projection theorem, and
+ask the kernel to check its conclusion against the exact value sent to the widget. -/
+private def check (subject : Expr) (result : InspectionResult) :
+    MetaM (RootedJsonDataInstance × Expr) := do
+  let d := result.output
+  let projected := d.project
+  -- Give a short diagnostic before building the proof. The kernel checks this
+  -- condition again by reduction when it checks Datum.Justified.mk below.
+  unless validData projected do
+    throwError "check the root, the atom and relation IDs, and the types of the columns"
+  let evidence ← preparePredicateEvidence result.evidence
+  let mut atoms : Atoms := {}
+  let mut level ← getLevel (← inferType subject)
+  for (a, term?) in d.atoms do
+    let some atom := term? | throwError "no Lean term for atom '{a.label}'"
+    atoms := atoms.insert a.id atom
+    level := mkLevelMax level (← getLevel (← inferType atom.term))
+  -- An empty relation may have no atoms of its argument types.
+  for (_, declarations) in d.relations do
+    for entry in declarations do
+      for type in ← columnTypes entry.meaning do
+        level := mkLevelMax level (← getLevel type)
+  level := (mkLevelMax .one level).normalize
+
+  -- Identity keys alone never justify substituting one Lean term for another.
+  for (term, id) in result.evidence.terms do
+    if let some atom := atoms[id]? then
+      unless ← isDefEq term atom.term do
+        discard <| prove evidence (← mkEq term atom.term)
+
+  let values ← d.atoms.mapM fun (a, _) => do
+    return (toExpr a, ← pack level (← lookup atoms a.id).term)
+  let meanings ← d.relations.mapM fun (r, ds) => do
+    return (r, ← quoteRelation level r ds)
+  let value := mkConst ``Value [level]
+  let rel := mkConst ``Relation [level]
+  let output := mkApp5 (mkConst ``Datum.mk [level, level]) value rel (toExpr d.root)
+    (← quoteEntries (mkConst ``JsonAtom) value values)
+    (← quoteEntries (mkConst ``JsonRelation) rel (meanings.map fun (r, p) => (toExpr r, p)))
+  let interp := mkApp (mkConst ``Datum.interpretation [level]) output
+  let datum := toExpr projected
+  let root := (← lookup atoms d.root).term
   let same ← prove evidence (← mkEq root subject)
   let type ← inferType subject
   let rootProof := mkApp4 (mkConst ``Value.some_eq [level, ← getLevel type])
     type root subject same
-  let rows ← d.data.relations.mapM fun r => do
-    let meaning ← lookup relations r.id
+  let rows ← meanings.toArray.mapM fun (r, meaning) => do
     every (← r.tuples.mapM fun t => do
       let args ← t.atoms.toList.mapM (lookup atoms)
-      let witnesses ← do
-        if isConstructorId r.id || r.id.startsWith "lean:field:" then
-          let x :: _ := args | throwError "missing owner"
-          let some (_, _, fields) ← constructorView? x | throwError "no constructor for {x}"
-          pure fields.toList
-        else pure []
-      return (← proveRow level evidence meaning (witnesses ++ args)).1)
+      try
+        return (← proveTuple level evidence args meaning).1
+      catch ex =>
+        throwError "could not justify a row of '{r.name}'\n{ex.toMessageData}")
   let input ← pack level subject
-  let proof := mkApp6 (mkConst ``Certified.mk [level]) datum input interp
+  let justified := mkApp5 (mkConst ``Datum.Justified.mk [level]) output input
     (← mkEqRefl (mkConst ``Bool.true)) rootProof (← every rows)
+  let proof := mkApp3 (mkConst ``Datum.Justified.sound [level]) output input justified
   let claim := mkApp3 (mkConst ``Certified [level]) datum input interp
-  checkInspectionProof claim proof
+  return (projected, ← checkInspectionProof claim proof)
 
 end
 
 end Inspection
 
-/-- Check this particular output in the caller's context. Any unrecognized
-relation or unproved row fails the whole check. -/
-public meta def certifyInspection (subject : Expr) (d : RootedJsonDataInstance)
-    (prov : Provenance) (evidence : SelectorEvidence)
-    (observations predicates : Array Expr := #[]) : MetaM Expr :=
+private meta def InspectionResult.certifiedProjection (result : InspectionResult) (subject : Expr) :
+    MetaM (RootedJsonDataInstance × Expr) :=
   withoutModifyingState <| withNewMCtxDepth do
     try
-      Inspection.check subject d prov evidence observations predicates
+      Inspection.check subject result
     catch ex =>
       throwError "spytial: could not certify this inspection\n{ex.toMessageData}"
 
-/-- Return the Lean proof for a completed inspection in its original context. -/
-public meta def ContextView.certify (view : ContextView) (subject : Expr)
-    (observations predicates : Array Expr := #[]) : MetaM Expr :=
-  certifyInspection subject ⟨view.inspection.root, view.data⟩ view.prov view.evidence
-    observations predicates
+/-- Check the root and every row using the meanings recorded by this walk. -/
+public meta def InspectionResult.certify (result : InspectionResult) (subject : Expr) :
+    MetaM Expr := do
+  return (← result.certifiedProjection subject).2
+
+/-- All display commands use this projection. When checking is enabled we return
+the very data whose root and rows the kernel checked in the original context. -/
+public meta def InspectionResult.projectForDisplay (result : InspectionResult) (subject : Expr) :
+    MetaM RootedJsonDataInstance := do
+  if spytial.certifyInspection.get (← getOptions) then
+    return (← result.certifiedProjection subject).1
+  return result.output.project
 
 end SpytialLean

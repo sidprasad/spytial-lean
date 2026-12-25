@@ -14,10 +14,11 @@ public meta initialize registerTraceClass `spytial.closedValue
 The closed-value production route evaluates the typed exposure and runs the proved shared engine.
 It is selected only when a `LosslessIdentity` certificate is already available and the exposure agrees
 with ordinary expression inspection, including the selected identity policy. Unsupported inspection
-features stay on the existing expression adapter. Declining this route does not change identities.
+features use the expression walk with the same identity policy.
 
-The metadata pass below only follows the emitted datum's field references: it cannot allocate atoms
-or relations. Its source expressions are selector/provenance metadata, never inputs to `reify`.
+We record constructor and field meanings as we expose the source. The metadata pass only
+associates those terms with the IDs assigned by the shared engine. It cannot allocate atoms
+or relations. The decoder sees the projection alone.
 The universal proof is about `program`, the pure Lean computation being evaluated. This does not
 prove the metaprogram or Lean's compiled evaluator correct; optional concrete-output certification
 at the command boundary remains a separate check.
@@ -26,15 +27,20 @@ at the command boundary remains a separate check.
 /-- A production datum computed by the universally proved typed program, with inspection metadata.
 `roundTrip` proves `reify program = Except.ok value`, not an equality obtained by testing a
 decoder. -/
-public meta structure Result where
-  datum : RootedJsonDataInstance
+public meta structure Result extends InspectionResult where
   program : Expr
   roundTrip : Expr
-  provenance : Provenance
-  evidence : SelectorEvidence
+
+public meta def Result.datum (r : Result) : RootedJsonDataInstance := r.output.project
+
+public meta def Result.provenance (r : Result) : Provenance := r.prov
+
+private meta structure Prepared where
+  types : Std.HashMap IdentityKey ExprStructEq := {}
+  meanings : Inspection.Meanings := {}
 
 private meta inductive Source where
-  | node (original reduced : Expr) (fields : List (String × Source))
+  | node (original : Expr) (atom : Inspection.AtomMeaning) (fields : List (String × Source))
 
 private meta def decline : MetaM α := throwError "not an ordinary certified closed value"
 
@@ -44,7 +50,7 @@ private meta unsafe def evalClosedUnsafe (α : Type) (type value : Expr) : MetaM
 @[implemented_by evalClosedUnsafe]
 private meta opaque evalClosed (α : Type) (type value : Expr) : MetaM α
 
--- Compare with the expression adapter's selected policy, not merely with whichever ValueIdentity
+-- Compare with the identity policy of the expression walk, not merely with whichever ValueIdentity
 -- instance happens to be available. In particular, `.eqv` is not the same as `.asWritten`.
 private meta def selectedKey (type value : Expr) : MetaM (Option IdentityKey) := do
   if let some inst ← synthInstance? (← mkAppM ``SpytialIdentity #[type]) then
@@ -62,7 +68,7 @@ private meta def selectedKey (type value : Expr) : MetaM (Option IdentityKey) :=
 -- Admission inspects structure and policies, but never builds a graph. The finite typed node
 -- bounds this traversal. Type tags must also distinguish the Lean types present in this value.
 private meta partial def prepare (filterProofs : Bool) (original : Expr) (node : Node IdentityKey IdentityKey) :
-    StateT (Std.HashMap IdentityKey ExprStructEq) MetaM Source := do
+    StateT Prepared MetaM Source := do
   let originalType ← inferType original
   if originalType.isAppOf ``Raw || originalType.isAppOf ``Viewed then liftM decline
   let reduced ← whnf original
@@ -75,9 +81,9 @@ private meta partial def prepare (filterProofs : Bool) (original : Expr) (node :
   | .asWritten, none => pure ()
   | .keyed typeKey valueKey, some expected =>
       unless valueKey == expected do liftM decline
-      if let some previous := (← get)[typeKey]? then
+      if let some previous := (← get).types[typeKey]? then
         unless previous.val.equal type do liftM decline
-      else modify (·.insert typeKey ⟨type⟩)
+      else modify fun s => { s with types := s.types.insert typeKey ⟨type⟩ }
   | _, _ => liftM decline
   unless typeName == (← sigOfType type) do liftM decline
   let fields ← match reduced with
@@ -91,6 +97,9 @@ private meta partial def prepare (filterProofs : Bool) (original : Expr) (node :
         let .const constructor _ := reduced.getAppFn | liftM decline
         let some (.ctorInfo info) := (← getEnv).find? constructor | liftM decline
         unless head == .ctor (shortName constructor) constructor.toString do liftM decline
+        let ctor := reduced.getAppFn
+        let ctorId := constructorRelationId constructor.toString
+        modify fun s => { s with meanings := s.meanings.declare ctorId (.constructor ctor) }
         let arguments := reduced.getAppArgs.extract info.numParams reduced.getAppArgs.size
         let names := ctorDataBinderNames info
         let mut fields := []
@@ -100,19 +109,23 @@ private meta partial def prepare (filterProofs : Bool) (original : Expr) (node :
           let (name, child) :: tail := remaining | liftM decline
           remaining := tail
           unless name == fieldRelName (shortName constructor) names index do liftM decline
+          let fieldId := fieldRelationId typeName name
+          let field := Inspection.RelationMeaning.field ctor (info.numParams + index)
+          modify fun s => { s with meanings := s.meanings.declare fieldId field }
           let source ← prepare filterProofs argument child
           fields := (name, source) :: fields
         unless remaining.isEmpty do liftM decline
         pure fields.reverse
-  return .node original reduced fields
+  return .node original ⟨reduced, reduced.getAppArgs⟩ fields
 
 -- Reused atoms retain their first representative; aliases are recorded in the same postorder as
 -- walkExpr's withSelectorTerm. No source values are decoded from labels.
 private meta partial def attach (datum : JsonDataInstance) (root : String) :
     Source → StateT WalkState MetaM Unit
-  | .node original reduced fields => do
+  | .node original atom fields => do
       unless (← get).provenance.contains root do
-        modify fun state => { state with provenance := state.provenance.insert root reduced }
+        modify fun s => { s.bindAtom root atom.term atom.arguments with
+          provenance := s.provenance.insert root atom.term }
         for (name, child) in fields do
           let .ok childRoot := datum.child root name | liftM decline
           attach datum childRoot child
@@ -120,7 +133,7 @@ private meta partial def attach (datum : JsonDataInstance) (root : String) :
 
 /-- Try the proved route without deriving new identity instances or changing the environment.
 Only ordinary closed inspection is admitted; custom renderers, view wrappers, observations,
-contextual refinements, and equivalence-decider identities retain their existing adapter. Imported
+contextual refinements, and equivalence-decider identities use the expression walk. Imported
 host definitions need to be available for meta evaluation (`meta import`); otherwise this route
 declines too. `trace.spytial.closedValue` explains evaluation and certificate failures. -/
 public meta def relationalize? (value : Expr) (cfg : WalkConfig := {})
@@ -144,15 +157,17 @@ public meta def relationalize? (value : Expr) (cfg : WalkConfig := {})
     let exposed ← instantiateMVars (← mkAppM ``StructuralExposure.nodeOf #[value])
     let nodeType ← inferType exposed
     let node ← evalClosed (Node IdentityKey IdentityKey) nodeType exposed
-    let (source, _) ← (prepare cfg.filterProofs value node).run {}
-    let datum := RelationalizerCore.walk node
-    let (_, state) ← (attach datum.data datum.root source).run {}
+    let (source, prepared) ← (prepare cfg.filterProofs value node).run {}
+    let (root, engine) := Engine.empty.addNode node
+    let (_, state) ← (attach engine.graph.toDataInstance root source).run
+      { meanings := prepared.meanings }
     return some {
-      datum, program, roundTrip := proof
-      provenance := state.provenance
+      output := state.meanings.finish engine.graph root
+      program, roundTrip := proof
+      prov := state.provenance
       evidence := { terms := state.selectorTerms } }
   catch error =>
-    trace[spytial.closedValue] "using expression adapter: {error.toMessageData}"
+    trace[spytial.closedValue] "using expression walk: {error.toMessageData}"
     saved.restore
     return none
 
