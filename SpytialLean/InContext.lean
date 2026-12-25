@@ -4,6 +4,7 @@ public meta import SpytialLean.Context
 public meta import SpytialLean.Relationalizer
 public meta import SpytialLean.PredicateObservation
 public meta import SpytialLean.SelectorElab
+public meta import SpytialLeanInspectionSemantics.Relevance
 
 namespace SpytialLean
 
@@ -228,14 +229,21 @@ private meta def addWitnesses (context : InspectionContext) (recordObservationTe
     anchors := anchors.push (witness, atomId)
   return anchors
 
+/-- A relevant proposition needn't add a row. Decide once which rows we will
+draw, so observation discovery and the final walk see the very same facts. -/
+private meta def rowsOfFacts (propositions : Array Expr) (refinements : Std.HashMap FVarId Expr) :
+    MetaM (List (Expr × PropTupleShape)) := do
+  let inputs ← propositions.toList.mapM fun proposition => do
+    let refinement? ← refinementOf? proposition
+    let suppliesValue := refinement?.any fun (id, value) => refinements[id]?.any (·.equal value)
+    let shape? ← propTupleShape? proposition
+    return { suppliesValue, row? := shape?.map (proposition, ·) : Inspection.Fact _ }
+  return Inspection.Fact.rows inputs
+
 /-- Emit one known proposition while reusing atoms already allocated for the
     root, shared witnesses, and repeated relation endpoints. -/
-private meta def walkFact (cfg : WalkConfig)
-    (fact : Expr) (initialAnchors : Array (Expr × String)) :
-    StateT WalkState MetaM (Array (Expr × String)) := do
-  let proposition ← displayedProposition fact
-  let some shape ← propTupleShape? proposition
-    | return initialAnchors
+private meta def walkFact (cfg : WalkConfig) (proposition : Expr) (shape : PropTupleShape)
+    (initialAnchors : Array (Expr × String)) : StateT WalkState MetaM (Array (Expr × String)) := do
   let relation := shape.relation
   let rawArguments := shape.arguments
   let rawTypes ← rawArguments.mapM fun argument => do
@@ -450,6 +458,8 @@ private meta def relationalizeContextInspection (context : InspectionContext)
     let mut config ← contextWalkConfig context
       { baseConfig with recordSelectorTerms := true } observations
     let refinements := config.refinements
+    let propositions ← context.proofs.mapM displayedProposition
+    let rows ← rowsOfFacts propositions refinements
     let root ← if context.root.isFVar || context.root.isMVar then
       pure context.root
     else
@@ -459,10 +469,8 @@ private meta def relationalizeContextInspection (context : InspectionContext)
         let mut anchors ← addWitnesses context true
         let rootId ← walkExpr config root
         anchors := anchors.push (root, rootId)
-        for fact in context.proofs do
-          if let some (variableId, value) ← refinementOf? (← displayedProposition fact) then
-            if refinements[variableId]?.any (·.equal value) then continue
-          anchors ← walkFact config fact anchors
+        for (proposition, shape) in rows do
+          anchors ← walkFact config proposition shape anchors
       config ← prepareContextObservations context config (discovery.observationTerms.map (·.1))
     config ← addEquationResults context config
     config := { config with recordFactTargets := !context.proofs.isEmpty }
@@ -484,14 +492,11 @@ private meta def relationalizeContextInspection (context : InspectionContext)
         state with observationTerms := state.observationTerms.filter belongsToRootWalk }
       addActiveDomainObservations config observations
       modify fun state => { state with observationTerms := state.observationTerms ++ deferred }
-      for fact in context.proofs do
-        if let some (variableId, value) ← refinementOf? (← displayedProposition fact) then
-          if refinements[variableId]?.any (·.equal value) then continue
-        anchors ← walkFact config fact anchors
+      for (proposition, shape) in rows do
+        anchors ← walkFact config proposition shape anchors
       addActiveDomainObservations config observations
       return rootId
     let state ← labelRefinedLocals (selectedRoot?.getD context.root) rootId refinements state
-    let propositions ← context.proofs.mapM displayedProposition
     let facts ← propositions.mapM fun p => return (← ppExpr p).pretty
     let factTargets ← if propositions.isEmpty then pure #[] else do
       let mut terms : ExprStructMap (Array String) := {}
@@ -643,27 +648,13 @@ private meta def projectToRepresentation (context : InspectionContext) (baseConf
   representedTerms := representedTerms.insert ⟨root⟩
   if let some typeName ← typeHead? (← inferType root) then
     representedTypes := representedTypes.insert typeName
-  let candidates ← context.proofs.mapM fun fact => do
-    contextualTerms cfg root (← displayedProposition fact)
-  let mut stale : Array Bool := #[]
-  for index in [:context.proofs.size] do
-    let proposition ← displayedProposition context.proofs[index]!
-    let isRefinement := (← refinementOf? proposition).isSome
-    let isStale ← if isRefinement then pure false else
+  let candidates ← context.proofs.toList.mapM fun proof => do
+    let proposition ← displayedProposition proof
+    let terms ← contextualTerms cfg root proposition
+    let alternate ← if (← refinementOf? proposition).isSome then pure false else
       mentionsAlternateRecursiveValue cfg representedTerms representedTypes proposition
-    stale := stale.push isStale
-  let mut selected : Std.HashSet Nat := {}
-  let mut changed := true
-  while changed do
-    changed := false
-    for index in [:context.proofs.size] do
-      if selected.contains index || stale[index]! then continue
-      let terms := candidates[index]!
-      if terms.toArray.any anchors.contains then
-        selected := selected.insert index
-        changed := true
-        for term in terms do anchors := anchors.insert term
-  let proofs := context.proofs.zipIdx |>.filter (fun (_, i) => selected.contains i) |>.map (·.1)
+    return { proof, terms := terms.toList, eligible := !alternate : Inspection.Candidate _ _ }
+  let proofs := (Inspection.Candidate.proofs anchors.toList candidates).toArray
   let propositions ← proofs.mapM displayedProposition
   return { context with proofs, witnesses := context.witnesses.filter (fun witness =>
     (root.find? (·.equal witness)).isSome ||

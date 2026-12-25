@@ -15,10 +15,11 @@ private meta def checkAxioms (name : Name) : MetaM Unit := do
 #eval show MetaM Unit from do
   for name in #[``Inspection.Datum.Justified.sound, ``Inspection.Datum.Justified.meaning,
       ``Inspection.Datum.Justified.atom, ``RelationalizerCore.Graph.project_finish,
-      ``Inspection.Datum.project_map, ``Inspection.Datum.wellFormed_project,
-      ``Inspection.AtomId.lookup_eq, ``Inspection.AtomId.nodup_key,
-      ``Inspection.Certified.row, ``Inspection.Certified.atom_defined,
-      ``Inspection.Certified.query, ``Inspection.Certified.query_from_root] do
+      ``RelationalizerCore.Graph.row_emit_iff, ``Inspection.Datum.project_map,
+      ``Inspection.Datum.wellFormed_project, ``Inspection.AtomId.lookup_eq,
+      ``Inspection.AtomId.nodup_key, ``Inspection.Certified.row,
+      ``Inspection.Certified.atom_defined, ``Inspection.Certified.query,
+      ``Inspection.Certified.query_from_root] do
     checkAxioms name
 
 private meta def inspectTerm (term : Expr) (observations predicates : Array Expr := #[]) :
@@ -35,7 +36,10 @@ private meta def checked (subject : Expr) (view : ContextView)
   let type ← inferType proof
   unless type.isAppOfArity ``Inspection.Certified 3 do throwError "unexpected certificate type"
   let datum := toExpr (⟨view.inspection.root, view.data⟩ : RootedJsonDataInstance)
-  let value := mkApp2 (mkConst ``Inspection.Value.of [.one, .one]) (← inferType subject) subject
+  let subjectType ← inferType subject
+  let level := type.getAppFn.constLevels!.head!
+  let value := mkApp2 (mkConst ``Inspection.Value.of [level, ← getLevel subjectType])
+    subjectType subject
   unless (← isDefEq type.getAppArgs[0]! datum) && (← isDefEq type.getAppArgs[1]! value) do
     throwError "proof does not mention the emitted datum and requested subject"
   checkWithKernel proof
@@ -69,6 +73,44 @@ private meta def changeRelations (view : ContextView) (f : JsonRelation → Json
 
 private meta def modifyRows (view : ContextView) (f : JsonTuple → JsonTuple) : ContextView :=
   changeRelations view fun r => { r with tuples := r.tuples.map f }
+
+-- Even an undirected path of drawn edges is too strong a requirement.
+-- The disjunction connects x to y for relevance. It gives no positive row.
+-- The R facts about u and v share a relation name with the one about y.
+#eval show MetaM Unit from do
+  withLocalDeclD `α (mkSort .one) fun α => do
+  withLocalDeclD `x α fun x => do
+  withLocalDeclD `y α fun y => do
+  withLocalDeclD `z α fun z => do
+  withLocalDeclD `u α fun u => do
+  withLocalDeclD `v α fun v => do
+  withLocalDeclD `P (← mkArrow α (mkSort .zero)) fun p => do
+  withLocalDeclD `R (← mkArrow α (← mkArrow α (mkSort .zero))) fun r => do
+  withLocalDeclD `away (mkApp2 r u v) fun away => do
+  withLocalDeclD `back (mkApp2 r v u) fun back => do
+  withLocalDeclD `far (mkApp2 r z y) fun far => do
+  withLocalDeclD `link (mkApp2 (mkConst ``Or) (mkApp p x) (mkApp p y)) fun link => do
+    let (_, some view) ← inspectInContext x | throwError "no rooted view"
+    unless view.context.proofs == #[far, link] do
+      throwError "unexpected selection or order: {view.inspection.facts}"
+    let #[relation] := view.data.relations | throwError "unexpected disjunct or missing fact"
+    let #[row] := relation.tuples | throwError "the disconnected cycle got in"
+    unless relation.name == "R" && !row.atoms.contains view.inspection.root do
+      throwError "the root needn't occur in the only justified row"
+    checked x view
+    let (_, some full) ← inspectInContext x {} { rootOnly := false }
+      | throwError "no unfiltered view"
+    unless full.context.proofs == #[away, back, far, link] &&
+        full.data.relations.size == 1 && full.data.relations[0]!.tuples.size == 3 do
+      throwError "rootOnly := false lost a fact or asserted a disjunct"
+    checked x full
+    -- An inspection of a proof prepares evidence from the proof itself.
+    let pair ← mkAppM ``And.intro #[far, away]
+    let (_, some proof) ← inspectInContext pair | throwError "no proof view"
+    unless proof.context.proofs.size == 2 && proof.data.relations.any
+        (fun rel => rel.id == relation.id && rel.tuples.size == 2) do
+      throwError "root filtering dropped a consequence of the inspected proof"
+    checked pair proof
 
 -- The original proofs remain in the context for every failure below.
 #eval show MetaM Unit from do
@@ -169,6 +211,8 @@ example (_n : Nat) (_x : Fin (_n + 1)) (R : (n : Nat) → Fin (n + 1) → Prop)
   withLocalDeclD `h (← mkEq p (← mkAppM ``Prod.mk #[x, y])) fun _ => do
   withLocalDeclD `k (mkApp2 r y z) fun _ => do
     let view ← inspectTerm p
+    unless view.context.proofs.size == 2 && !view.data.relations.any (·.name == eqRelName) do
+      throwError "expected the equality to supply structure without a separate row"
     let id ← headRelationId r #["Nat", "Nat"]
     let some field := view.data.relations.find? (·.id == fieldRelationId "Prod" "snd")
       | throwError "missing field"

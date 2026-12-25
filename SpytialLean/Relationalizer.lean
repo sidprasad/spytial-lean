@@ -262,8 +262,8 @@ public meta def WalkState.emitTuple (s : WalkState) (id name : String)
     (meaning : Inspection.RelationMeaning) (tuple : JsonTuple) (deduplicate := true) :
     WalkState :=
   let s := s.declare id meaning
-  if deduplicate && s.relations[id]?.any (fun r => r.tuples.any (·.atoms == tuple.atoms)) then s
-  else s.addTuple name tuple.types tuple id
+  let graph := s.toGraph.emitTuple id name tuple deduplicate
+  { s with relations := graph.relations }
 
 /-- Add an ordinary constructor or structure field through the pure graph core. -/
 public meta def WalkState.addField (s : WalkState)

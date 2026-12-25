@@ -71,7 +71,14 @@ end AtomId
 
 end SpytialLean.Inspection
 
-namespace SpytialLean.RelationalizerCore
+namespace SpytialLean
+
+/-- Does the relation contain this particular row of atoms? Different proofs
+of the row give the reader the same information. -/
+def JsonDataInstance.HasRow (data : JsonDataInstance) (id : String) (atoms : Array String) : Prop :=
+  ∃ r ∈ data.relations, r.id = id ∧ ∃ t ∈ r.tuples, t.atoms = atoms
+
+namespace RelationalizerCore
 
 /-- Pair the atoms and relations with their meanings in the order the graph gives them. -/
 @[expose] def Graph.finish (g : Graph) (root : String) (atom : String → α) (rel : String → ρ) :
@@ -88,4 +95,42 @@ theorem Graph.project_finish (g : Graph) (root : String) (atom : String → α) 
   apply Array.ext'
   simp
 
-end SpytialLean.RelationalizerCore
+/-- Add a row, optionally sharing it with an earlier observation or fact. -/
+@[expose] def Graph.emitTuple (g : Graph) (id name : String) (tuple : JsonTuple)
+    (deduplicate := true) : Graph :=
+  if deduplicate && g.relations[id]?.any (fun r => r.tuples.any (·.atoms == tuple.atoms)) then g
+  else g.addTuple name tuple.types tuple id
+
+private theorem Graph.row_iff (g : Graph) (id : String) (atoms : Array String) :
+    g.toDataInstance.HasRow id atoms ↔
+      ∃ r, g.relations[id]? = some r ∧ ∃ t ∈ r.tuples, t.atoms = atoms := by
+  simp only [JsonDataInstance.HasRow, toDataInstance, Array.mem_map]
+  constructor
+  · rintro ⟨_, ⟨⟨key, r⟩, mem, rfl⟩, rfl, row⟩
+    exact ⟨r, Std.HashMap.mem_toArray_iff_getElem?_eq_some.mp mem, row⟩
+  · rintro ⟨r, lookup, row⟩
+    exact ⟨_, ⟨(id, r), Std.HashMap.mem_toArray_iff_getElem?_eq_some.mpr lookup, rfl⟩, rfl, row⟩
+
+/-- After emitting a row, the datum contains exactly the rows it already had
+and this one. This holds even when two justifications yield the same row. -/
+theorem Graph.row_emit_iff (g : Graph) (id name : String) (tuple : JsonTuple)
+    (deduplicate : Bool) (wanted : String) (atoms : Array String) :
+    (g.emitTuple id name tuple deduplicate).toDataInstance.HasRow wanted atoms ↔
+      g.toDataInstance.HasRow wanted atoms ∨ (id = wanted ∧ tuple.atoms = atoms) := by
+  rw [row_iff, row_iff, emitTuple]
+  split
+  · next found =>
+      refine ⟨Or.inl, ?_⟩
+      rintro (old | ⟨rfl, rfl⟩)
+      · exact old
+      simp only [Bool.and_eq_true, Option.any_eq_true, Array.any_eq_true', beq_iff_eq] at found
+      exact found.2
+  · by_cases same : id = wanted
+    · subst wanted
+      cases lookup : g.relations[id]? <;>
+        simp [addTuple, Std.HashMap.getD_eq_getD_getElem?, lookup, Array.mem_push]
+    · simp [addTuple, Std.HashMap.getElem?_insert, same]
+
+end RelationalizerCore
+
+end SpytialLean
