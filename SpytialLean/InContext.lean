@@ -101,29 +101,18 @@ private meta def isPrimitiveLabelType (ty : Expr) : MetaM Bool := do
 /-- Substitute known variable refinements through a compound relation
     endpoint, allowing projections such as `t.left` to reach the atom already
     used for the corresponding constructor field. -/
-private meta partial def reduceKnown (refinements : Std.HashMap FVarId Expr)
+private meta def reduceKnown (refinements : Std.HashMap FVarId Expr)
     (fuel : Nat) (expression : Expr) (observations : Array Expr := #[]) : MetaM Expr := do
   let replaced := expression.replace fun subexpression =>
     match subexpression with
     | .fvar id => refinements[id]?
     | _ => none
   if replaced.equal expression then return expression
-  if fuel == 0 then return replaced
+  let fuel + 1 := fuel | return replaced
   let reduced ← if (← observedGraphSide? { observations } replaced).isSome then
     pure replaced else whnf replaced
   if reduced.isFVar || reduced.isMVar then return reduced
-  reduceKnown refinements (fuel - 1) reduced observations
-
-/-- Substitute known local values without reducing the surrounding program,
-    retaining a Lean expression for selectors and contextual relevance. -/
-private meta partial def substituteKnown (refinements : Std.HashMap FVarId Expr)
-    (fuel : Nat) (expression : Expr) : Expr :=
-  let replaced := expression.replace fun subexpression =>
-    match subexpression with
-    | .fvar id => refinements[id]?
-    | _ => none
-  if replaced.equal expression || fuel == 0 then replaced
-  else substituteKnown refinements (fuel - 1) replaced
+  reduceKnown refinements fuel reduced observations
 
 /-- Find the atom reached by a refined local even when context preparation substituted the
     local before the relational walk saw it. -/
@@ -131,12 +120,12 @@ private meta def atomForRefinedLocal? (fvarId : FVarId)
     (refinements : Std.HashMap FVarId Expr) (state : WalkState) : MetaM (Option String) := do
   if let some atomId := state.fvarAtoms[fvarId]? then return some atomId
   let some value := refinements[fvarId]? | return none
-  let value ← whnf (substituteKnown refinements 8 value)
+  let value ← whnf (substituteKnown refinements value)
   for (term, atomId) in state.selectorTerms do
-    let term ← whnf (substituteKnown refinements 8 term)
+    let term ← whnf (substituteKnown refinements term)
     if term.equal value then return some atomId
   for (atomId, representative) in state.provenance do
-    let representative ← whnf (substituteKnown refinements 8 representative)
+    let representative ← whnf (substituteKnown refinements representative)
     if representative.equal value then return some atomId
   return none
 
@@ -175,9 +164,10 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
     | none => { atom with label := rewritten } }
 
 private meta def contextArgument (cfg : WalkConfig) (argument : Expr) :
-    MetaM Expr :=
-  if argument.isFVar || argument.isMVar then pure argument
-  else reduceKnown cfg.refinements 8 argument cfg.observations
+    MetaM Expr := do
+  if !argument.hasFVar || cfg.refinements.isEmpty || (← walkBeforeSubstitution argument) then
+    return argument
+  reduceKnown cfg.refinements 8 argument cfg.observations
 
 /-- Recover the proposition in the vocabulary in which its proof was built.
     Preparation normalizes propositions for matching; a consumer should still call
@@ -272,8 +262,12 @@ private meta def walkFact (cfg : WalkConfig) (proposition : Expr) (shape : PropT
     -- Root and earlier fact walks record every visited subterm, not just their
     -- explicit anchors. A fact about one of those subterms reuses the drawn atom.
     if atomId?.isNone then
+      -- Use the same spelling of a constructor as the walk. In particular,
+      -- simp can introduce OfNat where the walk has a literal.
+      let key ← if (← isConstructorAppCore? argument).isSome then
+        normalizeReferenceTerm argument else pure argument
       for (seen, atomId) in (← get).selectorTerms do
-        if seen.equal argument then
+        if seen.equal argument || seen.equal key then
           atomId? := some atomId
           break
     let atomId ← match atomId? with
@@ -460,10 +454,7 @@ private meta def relationalizeContextInspection (context : InspectionContext)
     let refinements := config.refinements
     let propositions ← context.proofs.mapM displayedProposition
     let rows ← rowsOfFacts propositions refinements
-    let root ← if context.root.isFVar || context.root.isMVar then
-      pure context.root
-    else
-      reduceKnown refinements 8 context.root observations
+    let root ← contextArgument config context.root
     unless observations.isEmpty do
       let (_, discovery) ← StateT.run (s := {}) do
         let mut anchors ← addWitnesses context true
@@ -510,7 +501,7 @@ private meta def relationalizeContextInspection (context : InspectionContext)
       placeholders := generated.filterMap fun atom =>
         if state.generatedLabels.contains atom.label then some atom.label else none }
     let proofs := context.proofs ++ config.observationResults.toArray.filterMap (·.2.proof?)
-    return (state.finish rootId proofs, substituteKnown refinements 8 context.root, inspection)
+    return (state.finish rootId proofs, substituteKnown refinements context.root, inspection)
 
 /-- Translate context knowledge, preserving the original data/provenance API. -/
 public meta def relationalizeContextWithProvenance (context : InspectionContext)
@@ -542,7 +533,7 @@ public meta structure ContextView extends InspectionResult where
 /-- Local names and their definitions have one spelling for relevance
     matching. This does not unfold observed functions or change their proofs. -/
 private meta def contextTerm (cfg : WalkConfig) (e : Expr) : MetaM Expr :=
-  normalizeReferenceTerm (substituteKnown cfg.refinements 8 e)
+  normalizeReferenceTerm (substituteKnown cfg.refinements e)
 
 /-- Symbolic data occurrences in a fact, excluding types, proof terms,
     instances, and function heads. Closed scalars such as `0` and `1` are not
@@ -566,7 +557,14 @@ private meta partial def contextualTerms (cfg : WalkConfig) (root e : Expr) :
     | .mdata _ body => visit body
     | .proj _ _ body => visit body
     | _ => for argument in e.getAppArgs do visit argument
-  let (_, terms) ← (visit (← contextTerm cfg e)).run {}
+  -- Substituting a known value can close a term. Keep its source as well,
+  -- so a fact can still refer to the variable we drew as that value.
+  let original ← normalizeReferenceTerm e
+  let (_, terms) ← (visit original).run {}
+  if cfg.refinements.isEmpty || !e.hasFVar then return terms
+  let refined ← contextTerm cfg e
+  if refined.equal original then return terms
+  let (_, terms) ← (visit refined).run terms
   return terms
 
 /-- Whether `e` is a constructor-built value of a recursive inductive. Such a
@@ -623,15 +621,23 @@ private meta partial def mentionsAlternateRecursiveValue (cfg : WalkConfig)
 private meta def projectToRepresentation (context : InspectionContext) (baseConfig : WalkConfig)
     (observations : Array Expr) : MetaM InspectionContext := withoutModifyingEnv do
   let cfg ← contextWalkConfig context { baseConfig with recordTerms := true } observations
-  let root ← contextTerm cfg context.root
+  let value := substituteKnown cfg.refinements context.root
+  let root ← normalizeReferenceTerm value
   let (_, state) ← StateT.run (s := {}) do
     -- Preallocate witness identities, but only occurrences visited from the
     -- root enter observationTerms. Unrelated witnesses are not seed anchors.
     let _ ← addWitnesses context false
-    let _ ← walkExpr cfg (← contextArgument cfg root)
+    -- Distinct occurrences can have the same value after substitution. Visit
+    -- both sources here. The final walk uses the declared identity as usual.
+    let mode := if value.equal context.root then WalkMode.declared else .asWritten
+    let _ ← walkExpr cfg (← contextArgument cfg context.root) { mode }
     pure ()
   let mut anchors : Std.HashSet ExprStructEq := {}
   anchors := anchors.insert ⟨root⟩
+  -- Only variables encountered by the walk can connect their original facts.
+  -- Other locals that happen to have the same value are immaterial.
+  for (id, _) in state.fvarAtoms do
+    anchors := anchors.insert ⟨mkFVar id⟩
   let mut representedTerms : Std.HashSet ExprStructEq := {}
   let mut representedTypes : Std.HashSet Name := {}
   for (term, _) in state.observationTerms do

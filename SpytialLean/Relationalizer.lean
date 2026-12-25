@@ -319,6 +319,19 @@ public meta structure WalkConfig where
       occurrence shares the refined structure. -/
   refinements : Std.HashMap FVarId Expr := {}
 
+/-- Substitute known local values without reducing the surrounding program,
+    retaining a Lean expression for selectors and contextual relevance. -/
+public meta def substituteKnown (refinements : Std.HashMap FVarId Expr)
+    (expression : Expr) (fuel : Nat := 8) : Expr :=
+  let replaced := expression.replace fun subexpression =>
+    match subexpression with
+    | .fvar id => refinements[id]?
+    | _ => none
+  match fuel with
+  | 0 => replaced
+  | fuel + 1 =>
+    if replaced.equal expression then replaced else substituteKnown refinements replaced fuel
+
 /-- Whether following refinement dependencies from `current` reaches `target`.
     The dependency graph is finite even when the represented values are not. -/
 private meta partial def refinementReaches (refinements : Std.HashMap FVarId Expr)
@@ -1475,6 +1488,22 @@ public meta def isArithmeticApplication (e : Expr) : Bool :=
     e.isAppOfArity ``HMod.hMod 6 || e.isAppOfArity ``Neg.neg 3 ||
     e.isAppOfArity ``Nat.cast 3 || e.isAppOfArity ``Nat.succ 1 || e.isAppOfArity ``Nat.add 2
 
+/-- Visit variables by name so that a fact can refer back to the atom we draw.
+Keep constructor fields available to the walk. Arithmetic, including `Nat.succ`,
+computes with known values and is drawn as a number. -/
+public meta def walkBeforeSubstitution (e : Expr) : MetaM Bool := do
+  if e.isFVar then return true
+  if isArithmeticApplication e then return false
+  return (← isConstructorAppCore? e).isSome
+
+/-- Compute the identity and observations of a constructor using everything we know.
+Keep its source fields for the recursive calls, so a fact about a local can
+refer to the very atom we drew for that field. -/
+private meta def WalkConfig.constructorValue (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
+  if cfg.refinements.isEmpty || !e.hasFVar then return e
+  unless (← isConstructorAppCore? e).isSome do return e
+  return substituteKnown cfg.refinements e
+
 private meta def isNumber (e : Expr) : MetaM Bool := do
   let type ← whnf (← inferType e)
   return type.isConstOf ``Nat || type.isConstOf ``Int
@@ -1753,7 +1782,7 @@ private meta def emitStructure (recurse : Expr → StateT WalkState MetaM String
     walker and the two-pass reference. `recurse` closes over the child walk
     context (ambient mode, unfold-guard ancestors). -/
 private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkState MetaM String)
-    (e ty tyKey : Expr) (origName : Option Name) (atomId : String)
+    (source e ty tyKey : Expr) (origName : Option Name) (atomId : String)
     (forceFunctionGraph : Bool := false) :
     StateT WalkState MetaM Unit := do
   if forceFunctionGraph then
@@ -1794,6 +1823,11 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
         let ctorShortName := shortName fnName
         let binderNames := ctorDataBinderNames ci
         let dataArgs := args.extract ci.numParams args.size
+        let sources := if e.equal source then #[] else source.getAppArgs
+        if cfg.recordSelectorTerms && !sources.isEmpty then
+          -- A hypothesis can refer to the whole constructor by its known value.
+          let value ← normalizeReferenceTerm e
+          modify (·.rememberSelectorTerm value atomId)
         let ctor := e.getAppFn
         modify fun s => { s with meanings := s.meanings.openConstructor atomId e ctor args }
         emitStructure recurse atomId typeName (.ctor ctorShortName fnName.toString) <|
@@ -1805,6 +1839,9 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
             if ← tabulate? cfg recurse fieldName typeName atomId tyKey arg (some (ctor, pos)) then
               return none
             modify (·.declare (fieldRelationId typeName fieldName) (.field ctor pos))
+            if let some original := sources[pos]? then
+              if ← walkBeforeSubstitution original then
+                return some (fieldName, original)
             return some (fieldName, arg)
       -- stuck match (iota can't fire on a hole/hypothesis discriminant):
       -- ternary scrutinee edges; motive and alternatives are plumbing
@@ -1883,7 +1920,8 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
   if let some id ← walkSymbolicArithmetic? cfg eOrig sourceFunctionGraph
       (fun c => walkExpr cfg c { mode, ancestors := ctx.ancestors }) then return id
   let sourceFunctionGraph := sourceFunctionGraph || (← keepsSymbolicCall cfg eOrig)
-  let e ← if sourceFunctionGraph then pure eOrig else Meta.whnf eOrig
+  let source ← if sourceFunctionGraph then pure eOrig else Meta.whnf eOrig
+  let e ← cfg.constructorValue source
   if let some (_, ancestorId) := ctx.ancestors.find? (fun (a, _) => a.equal e) then
     return ancestorId
   let ty ← Meta.inferType e
@@ -1935,7 +1973,7 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
   if let .grouped _ := verdict then
     registerIdentity verdict e atomId
   emitNode cfg (fun c => walkExpr cfg c { mode, ancestors := ctx.ancestors.push (e, atomId) })
-    e ty tyKey origName atomId sourceFunctionGraph
+    source e ty tyKey origName atomId sourceFunctionGraph
   return atomId
 
 private meta def tupleStartsWith (tuple : JsonTuple) (initial : Array String) : Bool := Id.run do
@@ -2102,7 +2140,8 @@ public meta partial def referenceRelationalize (e : Expr) (cfg : WalkConfig := {
     if let some id ← walkSymbolicArithmetic? cfg eOrig sourceFunctionGraph
         (fun c => refWalk cfg c { mode, ancestors := ctx.ancestors }) then return id
     let sourceFunctionGraph := sourceFunctionGraph || (← keepsSymbolicCall cfg eOrig)
-    let e ← if sourceFunctionGraph then pure eOrig else Meta.whnf eOrig
+    let source ← if sourceFunctionGraph then pure eOrig else Meta.whnf eOrig
+    let e ← cfg.constructorValue source
     if let some (_, ancestorId) := ctx.ancestors.find? (fun (a, _) => a.equal e) then
       return ancestorId
     let ty ← Meta.inferType e
@@ -2130,7 +2169,7 @@ public meta partial def referenceRelationalize (e : Expr) (cfg : WalkConfig := {
       | none => s.symbolicAtoms }
     records.modify (·.push { atomId, expr := e, tyKey, mode, functionGraph := isFunctionGraph })
     emitNode cfg (fun c => refWalk cfg c { mode, ancestors := ctx.ancestors.push (e, atomId) })
-      e ty tyKey origName atomId sourceFunctionGraph
+      source e ty tyKey origName atomId sourceFunctionGraph
     return atomId
   let (rootId, s) ← (refWalk cfg e {}).run {}
   -- Pass 2: group by (type, identity), first occurrence the representative.

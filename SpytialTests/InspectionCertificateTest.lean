@@ -405,6 +405,98 @@ local instance : SpytialIdentity (Shape × Shape) := .asWritten
 local instance : SpytialIdentity Holder := .asWritten
 local instance : SpytialIdentity (Box Bool Nat) := .asWritten
 
+private meta def pairField (view : ContextView) (name : String) : MetaM String := do
+  let some field := view.data.relations.find? (·.id == fieldRelationId "Prod" name)
+    | throwError "missing {name}"
+  let some row := field.tuples.find? (·.atoms[0]! == view.inspection.root)
+    | throwError "missing {name} at the root"
+  return row.atoms[1]!
+
+-- A field has a source variable even after we learn its value. The row
+-- justified by the predicate must refer to the very atom reached by fst.
+private meta def checkFieldFact (root : Expr) (view : ContextView) (predName : String) :
+    MetaM String := do
+  let some pred := view.data.relations.find? (·.name == predName)
+    | throwError "lost the fact about the field"
+  let id ← pairField view "fst"
+  unless pred.tuples.size == 1 && pred.tuples[0]!.atoms == #[id] do
+    throwError "the predicate and the field refer to different atoms"
+  checked root view
+  return id
+
+#eval show MetaM Unit from do
+  let nat := mkConst ``Nat
+  let seven := mkRawNatLit 7
+  let pred ← mkArrow nat (mkSort .zero)
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+  withLocalDeclD `z nat fun z => do
+  withLocalDeclD `P pred fun p => do
+  withLocalDeclD `Q pred fun q => do
+  withLocalDeclD `px (mkApp p x) fun _ => do
+  withLocalDeclD `qz (mkApp q z) fun _ => do
+  withLocalDeclD `q7 (mkApp q seven) fun _ => do
+  withLocalDeclD `hz (← mkEq z seven) fun _ => do
+    let root ← mkAppM ``Prod.mk #[x, y]
+    discard <| checkFieldFact root (← inspectTerm root) "P"
+    for eq in [← mkEq x seven, ← mkEq seven x] do
+      withLocalDeclD `hx eq fun _ => do
+        for simplify in [false, true] do
+          let (status, some view) ← inspectInContext root {} { simplify }
+            | throwError "no inspection of the pair"
+          let first ← checkFieldFact root view "P"
+          unless view.data.atoms.any (fun a => a.id == first && a.label == "7") do
+            throwError "lost the known field value"
+          if status.truncated || view.context.proofs.size != 2 ||
+              view.data.relations.any (·.name == "Q") then
+            throwError "a shared numeral connected unrelated facts"
+        for call in [mkApp2 (mkConst ``offset) (mkRawNatLit 1) x, mkApp (mkConst ``Nat.succ) x] do
+          let combined ← mkAppM ``Prod.mk #[x, call]
+          let view ← inspectTerm combined
+          discard <| checkFieldFact combined view "P"
+          let second ← pairField view "snd"
+          unless view.data.atoms.any (fun a => a.id == second && a.label == "8") do
+            throwError "the other field should still compute with the known value"
+        -- A fact can also refer to the root by its value.
+        let ctor := mkConst ``Shape.first
+        withLocalDeclD `S (← mkArrow (mkConst ``Shape) (mkSort .zero)) fun s => do
+        withLocalDeclD `hs (mkApp s (mkApp ctor seven)) fun _ => do
+          let subject := mkApp ctor x
+          let concrete ← inspectTerm subject
+          let some fact := concrete.data.relations.find? (·.name == "S")
+            | throwError "missing the fact about the refined root"
+          unless fact.tuples[0]!.atoms == #[concrete.inspection.root] do
+            throwError "the computed constructor got a second atom"
+          checked subject concrete
+        -- With structural identity the two equal parents share an atom.
+        -- Both field variables must still contribute their own facts.
+        let nested ← mkAppM ``Prod.mk #[← mkAppM ``Option.some #[z], ← mkAppM ``Option.some #[x]]
+        let shared ← inspectTerm nested
+        unless (← pairField shared "fst") == (← pairField shared "snd") do
+          throwError "refining fields disabled structural sharing"
+        for name in ["P", "Q"] do
+          unless shared.data.relations.any (·.name == name) do
+            throwError "lost {name} when two equal parents shared an atom"
+        checked nested shared
+
+-- Distinct variables can even have identical concrete shapes. Follow
+-- the source of each field, preserving occurrence identity.
+#eval show MetaM Unit from do
+  let shape := mkConst ``Shape
+  let same := mkApp (mkConst ``Shape.first) (mkRawNatLit 4)
+  withLocalDeclD `x shape fun x => do
+  withLocalDeclD `y shape fun y => do
+  withLocalDeclD `P (← mkArrow shape (mkSort .zero)) fun p => do
+  withLocalDeclD `hx (← mkEq x same) fun _ => do
+  withLocalDeclD `hy (← mkEq y same) fun _ => do
+  withLocalDeclD `px (mkApp p x) fun _ => do
+    let root ← mkAppM ``Prod.mk #[x, y]
+    let view ← inspectTerm root
+    let first ← checkFieldFact root view "P"
+    if (← pairField view "snd") == first ||
+        (view.data.atoms.filter (·.type == "Shape")).size != 2 then
+      throwError "wrong number of occurrences for the two refined variables"
+
 #spytial (Shape.first 2, Shape.second 4)
 #spytial (Holder.mk Nat.succ)
 #spytial (Box.mk (fun b : Bool => if b then 1 else 0) (fun b => b = true))
