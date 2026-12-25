@@ -5,16 +5,16 @@ public import Init.Data.List.Lemmas
 public section
 
 /-!
-# Which facts belong to the value I inspected?
+# Which connections do we follow?
 
-We inspect one value. The root terms are the term we asked to inspect and
-the symbolic parts we found in it. An eligible fact belongs if it mentions
-one of these terms or shares a term with a fact that already belongs. A
-group of facts that only refer to one another has no way in.
+[InContext](../../SpytialLean/InContext.lean) tells us which terms we found
+in the value, which terms each fact mentions and which facts we allow.
+Given those inputs, we can tell exactly which facts we reach by following
+shared terms. The traversal can't tell us if we missed an occurrence of a
+term when we built those lists.
 
-We ask this question about the facts proof search actually gave us. We can
-answer it exactly even if the search stopped early. We decide which of
-these facts get a row only after we've worked out which ones belong.
+We decide which of the facts we reach give us rows only afterwards. A
+fact that gives us no row can still connect two others.
 -/
 
 namespace SpytialLean.Inspection

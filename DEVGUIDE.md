@@ -53,11 +53,14 @@ No uniqueness requirement on display names enters these proofs.
 [Evidence and context preparation](docs/evidence.md) describes the preparation,
 normalization, proof-export, and interpretation boundaries shared by functions and
 theorems. Whole-value commands keep the structural computation path.
-[What can we conclude from an inspection?](metatheory/README.md) connects the
-selection, soundness and reconstruction claims to the Lean proofs.
+[What can we conclude from an inspection?](metatheory/README.md) explains
+soundness and reconstruction. [InContext.lean](SpytialLean/InContext.lean)
+identifies the terms in the inspected value and in each fact.
 [Relevance.lean](metatheory/SpytialLeanInspectionSemantics/Relevance.lean)
-contains the selector used by [InContext.lean](SpytialLean/InContext.lean).
-It decides what belongs to this value after proof search.
+proves the traversal follows exactly the connections those inputs allow.
+[The implementation tests](SpytialTests/InspectionCertificateTest.lean)
+check that a field and a fact about it use the same atom, including after
+an equality supplies the field's value.
 [`spytial.certifyInspection`](docs/evidence.md#checking-the-emitted-datum)
 asks Lean to check the root and every row using the meanings recorded during
 the walk. [The widget data](SpytialLean/InspectionDatum.lean) is a projection

@@ -36,65 +36,33 @@ the point of inspection. We can miss a fact. We shouldn't invent one.
 
 ## Which facts make it into the diagram?
 
-If I know a fact about the term I'm inspecting, I'd like to see it. What
-about a fact about a term *mentioned* in that fact? How far do we go?
+If I learn the value of a field, do I still get to see what I already
+knew about it? I should. If I know a predicate holds of the field, I
+want the row for that predicate to mention **the very atom I get to by
+following the field**. Otherwise I can't use the two facts together.
 
-**As far as we can get by sharing terms.** For a value, we start with
-the term I asked to inspect and the symbolic parts we found in it.
-A fact that mentions one of these terms can bring in more terms. Other
-facts can then mention *those* terms. It doesn't matter which argument
-of a relation the term occurs in.
+We can get this wrong and still pass the soundness check. We could
+leave the predicate out altogether. Every row we did draw could be true.
 
-Which facts do we have to choose from? The hypotheses and consequences
-that [preparing the context](../docs/evidence.md) gave us. `fyi`, `nvm`
-and the search bounds can change that list. If we find a contradiction
-we don't draw a diagram.
-
-What counts as sharing a term? We [expand local names and substitute
-known values](../SpytialLean/InContext.lean) before comparing terms.
-We look for data, including data inside an application. Using the same
-function doesn't by itself connect two facts. Types, proofs and typeclass
-instances don't count. A closed term counts only if it's the root.
-
-Two recursive values can share parts. I don't want to draw both just
-because I asked about one of them. So a fact about an application to a
-different constructor-built value of a recursive type we're already
-drawing is ineligible. An equality giving a variable its value can still
-supply structure.
-
-[**`Candidate.selected_iff`**](SpytialLeanInspectionSemantics/Relevance.lean)
-says we keep a fact **if and only if** there's a chain of eligible facts
-back to the root. The [implementation](../SpytialLean/InContext.lean)
-uses this selector. Each pass that finds anything leaves fewer facts to
-consider. We don't need another budget to finish.
-
-How can we show a fact stays out? Find a group containing it. Check that
-no eligible member mentions a root term and every eligible fact that
-could connect such a member is already in the group. There's no way in.
-`Candidate.omitted_iff` says we can do this for every omitted fact.
+Which facts do we have to work with? The ones we got from the hypotheses
+and [proof search](../docs/evidence.md). When I inspect a value, Spytial
+starts with the term I asked about and the parts it finds in that term.
+It remembers which variable a field came from even when it can draw the
+field's value. A fact about one of these terms can mention other terms.
+We can then pick up facts about *those* terms too.
 
 ### Does every fact we keep get an edge?
 
-No. A fact in **Local context** might already have given us the value
-we drew. A negation or an unresolved disjunction can connect two facts
-without justifying a positive row. **The facts are rooted. The drawing
-can be disconnected**, even if we follow arrows both ways.
+No. An equality in **Local context** may have given us the value we drew.
+A disjunction can mention two terms without telling us which disjunct
+holds. So a fact can connect two others without giving us a row of its
+own. **The drawing can be disconnected.**
 
-[`Fact.rooted_row_iff`](SpytialLeanInspectionSemantics/Relevance.lean)
-puts the two questions together. A fact contributes a row directly
-exactly when we reach it, we haven't used it to give a variable its
-value, and [`propTupleShape?`](../SpytialLean/InContext.lean) can read it
-as a relation with data arguments or an equation about a named application.
-
-Computation and `observing` can give us rows too. What if we already have
-the row? [`Graph.row_emit_iff`](../SpytialLean/InspectionDatum.lean) says
-adding it preserves every earlier row and adds only this one. A second
-justification doesn't require a second copy.
-
-When I inspect a proof, Spytial starts from that proof and keeps its
-prepared consequences. Programmatic callers can also set `rootOnly := false`.
-In both cases we skip the test for a connection to the root. The rule
-for drawing a row stays the same.
+How far do we get? Given [the terms and facts Spytial allows](../docs/context-inspection.md#relevant-context),
+we [follow every connection back to the value](SpytialLeanInspectionSemantics/Relevance.lean).
+That proof would still go through if we missed that a hypothesis mentions
+a field in the first place. We [test this on the actual datum](../SpytialTests/InspectionCertificateTest.lean)
+by checking the atom IDs in both rows.
 
 ## Why does it matter that we use the same atom?
 
@@ -234,9 +202,10 @@ for each.
 
 Can we tell whether a row came from a fact even if we could also compute
 it? [**`rooted_fact_iff`**](SpytialLeanInspectionSemantics/Provenance.lean)
-uses the same selector in the semantics. A row has a deduction behind it
-exactly when a connected fact that we didn't use to supply structure
-decodes to that row. We can lose the deduction and still see the row.
+answers this in the model. Given the connections we found, a row has a
+deduction behind it exactly when a fact we reach decodes to that row
+and we didn't use it to supply structure. We can lose the deduction
+and still see the row.
 
 ## Does inspection need a budget?
 
@@ -343,12 +312,11 @@ to the data Spytial actually projects, with the meanings it recorded. The
 kernel checks each requested proof in the Lean context in which we asked
 the question.
 
-We prove which facts the selector keeps given the terms Spytial finds in
-them and which rows it asks to draw given the propositions it recognizes.
-We still rely on Spytial to find those terms and choose the intended
-relations. The soundness check proves what the recorded Lean relations
-say about the terms in the datum. It doesn't check the selector parser,
-text labels, JSON serialization or how the widget draws the result.
+We rely on Spytial to recognize the terms in a hypothesis and choose
+the intended relations. The soundness check proves what the recorded
+Lean relations say about the terms in the datum. It doesn't check the
+selector parser, text labels, JSON serialization or how the widget draws
+the result.
 
 For a particular closed expression,
 [`spytial.certifyReification`](../SpytialLean/Reify.lean) checks that decoding

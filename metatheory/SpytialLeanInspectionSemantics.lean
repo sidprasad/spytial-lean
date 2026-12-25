@@ -22,11 +22,6 @@ Start with a row. `reported_tuple_holds_in_context` says that its claim holds fo
 every assignment of values satisfying the hypotheses. We assume computation preserves
 meaning and the facts we keep follow from the hypotheses. Proof search may miss facts.
 
-Which facts do we keep? [`Candidate.selected_iff`](SpytialLeanInspectionSemantics/Relevance.lean)
-says that for a value we take exactly the eligible facts connected to its
-root by shared terms. A fact can connect two others without contributing
-a row of its own. `Fact.rooted_row_iff` says when it does contribute a row.
-
 Now follow an edge and then another. The atom in the middle has the same value on
 both sides. `reported_query_holds_in_context` lets us reason about a whole path this
 way, even when we computed some of the edges and deduced others.
