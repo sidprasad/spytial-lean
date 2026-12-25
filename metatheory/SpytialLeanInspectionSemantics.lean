@@ -26,6 +26,10 @@ completeness assumption on proof search.
 We interpret all their atoms in a single assignment. This preserves the witnesses
 shared by the two sides of a join, even when the sides have different origins.
 
+For a particular run, [`Certified.query`](../SpytialLean/InspectionQuery.lean) uses the
+same argument on the emitted datum. Its premise is a kernel-checked interpretation
+of the root and rows in the original Lean context.
+
 Soundness alone tells us little about what we might have missed. In the model,
 `Eval.preserves_structure` tells us what we keep as we evaluate. For whole values,
 `ValueFragment.reconstruction` and `ValueFragment.reify_iff` concern the actual

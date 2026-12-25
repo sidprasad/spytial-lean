@@ -61,6 +61,27 @@ must be admitted evidence. Explicitly excluded instances are unavailable to sear
 The record is an internal integration object, not an unforgeable theorem type.
 The checking boundary is `checkInspectionProof`.
 
+## Checking the emitted datum
+
+Even a valid proof can be turned into the wrong tuple. With
+`spytial.certifyInspection` enabled, the inspection commands and tactics
+check the final datum before displaying it. The default is off.
+[`ContextView.certify`](../SpytialLean/CertifyInspection.lean) returns the
+proof for programmatic callers. Call it in the original context with the
+subject and the same function and predicate observations.
+
+The [certificate](../SpytialLean/InspectionCertificate.lean) fixes one
+interpretation of the IDs across the whole output. It checks the root, atom
+references, column types and every row. The checker handles ordinary constructor
+and field rows, named predicates and function graphs. It rejects unknown
+relations, ambiguous interpretations and rows it cannot prove. In particular,
+two observers can fix different arguments of the same function and receive a
+single graph ID. Such an inspection can fail certification.
+
+The [soundness argument](../metatheory/README.md#what-about-the-implementation)
+explains what follows from this proof and what we still assume about the
+choice of interpretation. The check makes no claim about missing rows.
+
 ## Bounds and state
 
 Preparation uses Aesop's default normalization budget (currently 100 successful

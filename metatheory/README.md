@@ -17,7 +17,9 @@ of a given sort supplies a value of that sort in each of these worlds.
 There is a reason to make atoms functions of the world. Two occurrences of
 the same atom have to stand for the same value **in any one assignment**.
 The value can vary from one assignment to the next. And two different atoms
-can have the same value in a particular assignment.
+can have the same value in a particular assignment. We can have several
+answers at one input. Nor do we require that repeating the inspection give us
+the same set of answers.
 
 [**`reported_tuple_holds_in_context`**](SpytialLeanInspectionSemantics/Correctness.lean).
 Take any tuple in the inspection. Interpret all its atoms in the same world
@@ -87,6 +89,50 @@ that input. [`Instance.Sound.answer_iff`](SpytialLeanInspectionSemantics/Functio
 makes this precise. Constructor injectivity gives us functionality of a
 field. Composition preserves it, so this works for a whole field path.
 Agreement of two sound inspections on such an answer follows immediately.
+It is the values of the answers that agree. The inspections can differ.
+
+## What about the implementation?
+
+We have a proof of a proposition in Lean. We hand it to Spytial and get
+back a tuple of strings. Did we put the right atoms in the right columns?
+Checking the proof a second time would tell us very little about this.
+
+We can ask Lean to check the tuple. In fact, we ask it to check the entire
+datum at once. Why bother? Checking each tuple with its own interpretation
+of the atoms would lose precisely what we needed for a join.
+
+[`Certified d e I`](../SpytialLean/InspectionCertificate.lean) is a proposition
+in the original Lean context. `d` is the rooted datum we got back, `e` is
+the term we asked to inspect, packaged with its type, and `I` gives a Lean
+value to each atom ID and a relation to each relation ID.
+
+- The root denotes `e`.
+- [`Certified.row`](../SpytialLean/InspectionCertificate.lean) says that every
+  tuple in `d`, read in order using `I`, satisfies its relation. For a function
+  graph we have to prove an equality. For a field we have to exhibit the
+  constructor arguments and identify the reported child with the right one.
+- [`Certified.query`](../SpytialLean/InspectionQuery.lean) applies `Query.map`
+  directly to `d`. Any positive binary answer we read off the datum holds
+  of the corresponding Lean values. If we start at the root,
+  `Certified.query_from_root` gives us a conclusion about `e` itself, even
+  when we used a proved equality to inspect another term in its place.
+
+Do we have to assume Aesop and `simp` are sound? They produce proof terms.
+We ask the [kernel](../SpytialLean/Evidence.lean) to check the proof in the
+original context, with the usual assumptions of the Lean environment.
+We can run out of time looking for a proof. That gives us no license to
+include an unproved row.
+
+[`spytial.certifyInspection`](../SpytialLean/CertifyInspection.lean) requests
+this check at the point where we have the final datum. It is off by default.
+An unknown relation, conflicting meanings for one ID, or a failed proof
+prevents us from displaying a certified result.
+
+There is still a choice here. We reconstruct `I` from the declarations,
+terms and evidence of the inspection. The kernel checks the claim for that
+particular `I`. Whether we chose the intended Lean meaning for each ID is
+still a question about the adapter. We have a proof for each successful
+check. We have no general proof about every execution of the metaprogram.
 
 ## How much work do we have to do?
 
@@ -172,8 +218,12 @@ decoding of the columns.
 ## What did we formalize?
 
 The [inspection semantics](SpytialLeanInspectionSemantics.lean) starts with
-typed terms, resolved relation symbols and retained evidence. Translation
-from Lean expressions, proof search, selector parsing and rendering are
-outside that theorem. The reconstruction proofs use the [structural walker](../SpytialLean/RelationalizerCore.lean)
+typed terms, resolved relation symbols and retained evidence. The implementation
+check starts with the actual rooted datum. Both stop at relation IDs. Neither
+justifies a conclusion based on labels, selector parsing or rendering.
+
+The reconstruction proofs use the [structural walker](../SpytialLean/RelationalizerCore.lean)
 that builds the datum. For a particular closed expression,
-`spytial.certifyReification` can check the emitted datum directly.
+[`spytial.certifyReification`](../SpytialLean/Reify.lean) checks that decoding
+the emitted datum recovers the input. This is a separate question from whether
+every reported row holds.
