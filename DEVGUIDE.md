@@ -54,7 +54,10 @@ No uniqueness requirement on display names enters these proofs.
 normalization, proof-export, and interpretation boundaries shared by functions and
 theorems. Whole-value commands keep the structural computation path.
 [What can we conclude from an inspection?](metatheory/README.md) connects the
-soundness and reconstruction claims to the Lean proofs.
+selection, soundness and reconstruction claims to the Lean proofs.
+[Relevance.lean](metatheory/SpytialLeanInspectionSemantics/Relevance.lean)
+contains the selector used by [InContext.lean](SpytialLean/InContext.lean).
+It decides what belongs to this value after proof search.
 [`spytial.certifyInspection`](docs/evidence.md#checking-the-emitted-datum)
 asks Lean to check the root and every row using the meanings recorded during
 the walk. [The widget data](SpytialLean/InspectionDatum.lean) is a projection

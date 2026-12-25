@@ -22,11 +22,15 @@ its expression walk, including children exposed by known equalities. Local
 `let` names are expanded for matching; global observers such as `height` stay
 folded.
 
-A fact is retained when a data occurrence in it matches one of these anchors.
-Its symbolic data occurrences then become anchors for further facts. This
-repeats to a fixed point over the finite set of extracted facts. Selection
-preserves the original certified propositions and proofs; it does not perform
-additional proof search.
+An eligible fact is retained when a data occurrence in it matches one of
+these anchors. Its symbolic data occurrences then become anchors for further
+facts. The [selector](../metatheory/SpytialLeanInspectionSemantics/Relevance.lean)
+keeps exactly the facts reachable this way, in their original order.
+
+[Does every retained fact get an edge?](../metatheory/README.md#does-every-fact-we-keep-get-an-edge)
+A fact can connect two others without justifying a row. The drawing can
+therefore be disconnected. Inspecting a proof skips the value filter and
+keeps the prepared consequences of that proof.
 
 Types, proof terms, typeclass instances, and shared function heads are not
 connections between facts. Nor are incidental closed scalars: mentioning `1`
