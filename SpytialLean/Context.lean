@@ -33,30 +33,37 @@ structure InspectionContext where
   contradiction? : Option Expr := none
 
 /--
-**Soundness of inspection.** Fix the Lean environment and the local context Γ.
-Pick any assignment satisfying Γ. Give each term its value under that one assignment.
-All the relationships we found hold of those very values.
+Fix the Lean environment and a local context Γ of variables, definitions and
+hypotheses. Write `inspect Γ t = (v, I)` when `prepareInspectionContext` succeeds
+on the open term `t` in Γ, where
 
-    q ∈ I  ⟹  Γ ⊨ q
+* `v` is `ctx.root`, the weak head normal form of `t`. It may still be open.
+* `I = {q₁, …, qₙ}` is the set of propositions proved by `ctx.proofs`.
 
-Let `t` be the subject, `v` its weak head normal form in `ctx.root`, and `qᵢ` the
-types of the proofs in `ctx.proofs`. We ask Lean to check a single proof of
+**Theorem 1 (Soundness of inspection).** If `inspect Γ t = (v, I)`, then under
+every assignment ρ satisfying Γ, `t` and `v` have the same value and all the
+relationships in `I` hold of those very values.
+
+    inspect Γ t = (v, I)  ⟹  ∀ ρ ⊨ Γ, ⟦t⟧ρ = ⟦v⟧ρ ∧ (∀ q ∈ I, ρ ⊨ q)
+
+An assignment gives the variables values of their types, respects the definitions
+and satisfies the hypotheses. Lean expresses the conclusion for each inspection as
 
     ∀ Γ, t = v ∧ q₁ ∧ … ∧ qₙ
 
-This is uniform. We fix the terms, including any witnesses, before choosing an
-assignment. Their values may vary with the assignment. Whether a fact is
-relevant to `t` is a separate question.
+The terms, including any witnesses, are fixed before we supply the assignment.
 -/
-def InspectionContext.soundness (ctx : InspectionContext) (subject : Expr) : MetaM Expr := do
-  let (statement, proof) ← withLCtx ctx.scope ctx.localInstances do
-    let eq ← mkEq subject ctx.root
-    let computation := mkExpectedPropHint (← mkEqRefl subject) eq
-    let proofs := ctx.proofs.toList
-    let claims := mkAndN (eq :: (← proofs.mapM inferType))
-    let body ← mkAndIntroN (computation :: proofs)
-    let xs := ctx.scope.getFVars
-    return (← mkForallFVars xs claims, ← mkLambdaFVars xs body)
+def InspectionContext.statement (ctx : InspectionContext) (t : Expr) : MetaM Expr :=
+  withLCtx ctx.scope ctx.localInstances do
+    let facts ← ctx.proofs.toList.mapM inferType
+    mkForallFVars ctx.scope.getFVars (mkAndN ((← mkEq t ctx.root) :: facts))
+
+/-- Prove the statement for this inspection and check it outside the local context. -/
+def InspectionContext.soundness (ctx : InspectionContext) (t : Expr) : MetaM Expr := do
+  let statement ← ctx.statement t
+  let proof ← withLCtx ctx.scope ctx.localInstances do
+    let computation := mkExpectedPropHint (← mkEqRefl t) (← mkEq t ctx.root)
+    mkLambdaFVars ctx.scope.getFVars (← mkAndIntroN (computation :: ctx.proofs.toList))
   withLCtx {} #[] <| checkInspectionProof statement proof
 
 private def propositionOf (proof : Expr) : MetaM Expr := do
