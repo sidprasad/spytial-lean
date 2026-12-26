@@ -22,7 +22,6 @@ public import SpytialLean.TableReification
 public meta import SpytialLean.LosslessIdentityDeriving
 public meta import SpytialLean.Reify
 public meta import SpytialLean.InContext
-public import SpytialLean.InspectionQuery
 public meta import SpytialLean.CertifyInspection
 public meta import SpytialLean.LeanSelector
 public meta import SpytialLean.Widget

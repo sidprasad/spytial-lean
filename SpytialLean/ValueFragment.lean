@@ -364,13 +364,6 @@ theorem reify_iff {τ : Ty} {d : RootedJsonDataInstance} {v : Value} :
       ∃ n, Typing τ v n ∧ Node.representsAt d.data d.root (d.data.atoms.size + 1) n = true :=
   readAt_iff
 
-/-- How deep must the decoder go? On any representation of this value, it succeeds
-precisely when it can follow a longest field path down to and including its leaf. -/
-theorem Typing.readAt_iff_depth {τ v n} (h : Typing τ v n) {d : JsonDataInstance}
-    {a : String} {k : Nat} (read : readAt d k τ a = .ok v) (m : Nat) :
-    readAt d m τ a = .ok v ↔ Node.depth n ≤ m :=
-  (h.read_iff d a m).trans (Node.representsAt_iff_depth ((h.read_iff d a k).mp read) m)
-
 /-- Reconstruction for every derivation in the fragment, with the selected sharing policy.
 There are no assumptions about a Lean type class, output check or successful decoding. -/
 theorem reconstruction {τ v n} (h : Typing τ v n) (sharing : Node.Coherent n) :

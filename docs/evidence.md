@@ -42,15 +42,15 @@ branch as an unconditional tuple.
    existential witnesses from the original and derived proofs. Simplification is
    enabled at the user-facing inspection entry points. Named applications keep
    the vocabulary of their proof types for display.
-5. For a value, [select the facts connected to the root](../metatheory/README.md#which-facts-make-it-into-the-diagram).
-   Use equalities to expose structure and read supported propositions as rows.
+5. Select the proofs relevant to the values actually represented by the root,
+   then decode supported propositions as relations and equalities as refinements.
 6. Evaluate requested observations. Particular residual expressions can generate
    focused `simp`/`omega` queries; predicate observations use retained evidence
    and bounded constructor search. Successful answers carry checked proofs.
 
-Steps 1–4 use Lean and Aesop to find and check proofs. The matcher,
-rule indexing, and forward application are Aesop's. Selection, observation
-questions, relation decoding, and visualization belong to Spytial.
+Aesop indexes, matches and applies the forward rules. Spytial chooses the
+premises, checks the proofs in the original scope and decides which facts
+to draw.
 
 `InspectionContext` stores the inspected term, original scope and local instances,
 proof terms, witness terms, and operational status. The scope interprets terms;
@@ -63,33 +63,18 @@ The checking boundary is `checkInspectionProof`.
 
 ## Checking the emitted datum
 
-A proof of a hypothesis doesn't tell us whether we put the right atoms in the
-right columns. Spytial [keeps the Lean term with each atom and the meaning
-with each relation](../SpytialLean/InspectionMeaning.lean) as it constructs the
-datum. Both the widget and `spytial.datum` use the
-[projection](../SpytialLean/InspectionDatum.lean) that drops this information.
+Enable `set_option spytial.certifyInspection true` to ask Lean to check
+[soundness and coverage](../metatheory/README.md) before display. The
+default is off so that we can also inspect unfinished terms and custom
+drawings. A custom relationalizer can supply Lean meanings with
+`WalkState.bindAtom` and `WalkState.emitTuple`.
 
-Enable `set_option spytial.certifyInspection true` to check the result before
-display. The default is off. The [checker](../SpytialLean/CertifyInspection.lean)
-proves that the root stands for the inspected term, that every atom reference
-is defined and that every row holds, with its columns in the order given.
-This includes rows from computation, hypotheses and `observing`. Two partial
-applications of a function can share a selector name. They have separate IDs
-and keep the arguments the user supplied.
-
-Programmatic callers can use `InspectionResult.certify` on the result of
-`inspectExpr` or `Reify.inspectValue`. For a context inspection, call
-`view.certify subject` in the original context. The result already carries
-the observations. The returned proof has type
-[`Inspection.Certified`](../SpytialLean/InspectionCertificate.lean) for
-that rooted datum, that subject and the recorded interpretation.
-
-A custom relationalizer can use `WalkState.bindAtom` and `WalkState.emitTuple`
-to give its atoms and relations Lean meanings. Unknown meanings, different
-predicates assigned to one ID, and rows the checker can't prove all prevent
-certification. A missing row says nothing about the truth of a proposition.
-[What can we conclude from an inspection?](../metatheory/README.md)
-explains why we can follow several edges once we have the proof.
+For the result of `inspectExpr`, `Reify.inspectValue` or an inspection in
+context, [`result.certify subject`](../SpytialLean/CertifyInspection.lean)
+proves [`Certified`](../SpytialLean/InspectionCertificate.lean) for the
+root and rows. `result.certifyCoverage` proves
+[`Covers`](../SpytialLean/InspectionCertificate.lean) for the inputs to the
+same walk. Run both in the original context. Neither reruns the walk.
 
 ## Bounds and state
 
@@ -97,7 +82,6 @@ Preparation uses Aesop's default normalization budget (currently 100 successful
 steps), caps both input premises and retained display propositions at 128, and has
 one heartbeat budget for the normalization call.
 A step can apply a forward rule to multiple matches or simplify hypotheses.
-So the step count tells us little about the depth of a proof.
 Definitionally equal conclusions are omitted, including choice bodies whose
 proof arguments differ. When an existential already has a represented named
 witness, additional anonymous choice occurrences are omitted; no equality
@@ -105,15 +89,13 @@ between those witnesses is asserted. Reuse consults the admitted premises and
 exported Aesop proofs together, so a named witness's evidence can occur after the
 existential. Excluded premises and unselected ambient proofs cannot justify reuse.
 
-Spytial saves the context and Lean state as Aesop runs. At the step limit
-we try one more step. If it succeeds, Spytial restores the last saved state
-and reports that search was cut short. If there's nothing left to do, the
-limit cost us nothing. Running out of heartbeats also restores the last
-saved state. Exceeding the cap on facts also counts as truncation.
-
-Selection has no step limit of its own. We already have a finite list of
-facts. Each round that finds any connected facts removes them from the
-list still to consider.
+A passive checkpoint in Aesop's step sequence records the current context and
+Lean state. One extra step detects pending work at the limit; if it succeeds,
+Spytial restores the last allowed checkpoint and reports truncation. A
+quiescent last step is not called truncated. Heartbeat exhaustion also restores
+the last checkpoint, and admission beyond the proposition cap reports
+truncation. The checkpoint neither chooses nor applies rules. None of these
+statuses claims logical completeness.
 
 A proof returned by Lean's `contradiction` operation prevents an ordinary diagram.
 Absence of a detected contradiction does not establish consistency. This includes
@@ -168,36 +150,30 @@ reification retain their existing proof obligations where applicable.
   computes minimal candidates as each conflict arrives.
 - `SpytialLean/Evidence.lean`: premise isolation, proof checking, and calls to Lean's
   contradiction and arithmetic tactics.
-- [InContext.lean](../SpytialLean/InContext.lean) finds the terms each proof
-  mentions, uses equalities to draw values and recognizes relations.
-- [Relevance.lean](../metatheory/SpytialLeanInspectionSemantics/Relevance.lean)
-  selects the proofs connected to the root and determines which of the
-  recognized relations to draw.
+- `SpytialLean/InContext.lean`: relevance, contextual refinement, and relation decoding.
 - `SpytialLean/LeanSelector.lean` and `PredicateObservation.lean`: evidence lookup,
   simplification, and predicate observations over represented terms.
 
-A search budget can leave true facts undiscovered. In the inspection model, every
-reported tuple holds under every assignment satisfying the local hypotheses, provided
-the retained facts follow from those hypotheses and the evaluation rules preserve
-meaning. The [metatheory](../metatheory/README.md) explains which inferences
-remain sound when the inspection is partial.
+A search budget can leave true facts undiscovered. The
+[soundness theorem](../metatheory/SpytialLeanInspectionSemantics/Correctness.lean)
+still applies. It assumes the facts we kept follow from the hypotheses
+and evaluation preserves meaning. Then every reported row holds in every
+assignment satisfying the hypotheses.
 
-## What does Spytial decide?
+## What does Spytial do with Lean and Aesop?
 
-| What I want to do | What Spytial chooses | What Lean or Aesop supplies |
+| What we want to do | What Spytial does | What Lean or Aesop provides |
 | --- | --- | --- |
-| Use `fyi`, `nvm` or inspect a proof | Which premises to admit | Lean's local context and assertions |
-| Use one witness in several facts | Which terms to share and label | Lean eliminators, `Classical.choose` and `simp` |
-| Use the consequences of an existential in another rule | Which eliminators to register as forward rules | Aesop normalization, matching and chaining |
-| Use an inferred fact at the point of inspection | Which results to export from the temporary goal | Lean metavariable substitution and kernel checking |
-| Understand why search stopped | How many facts to keep and when to save the state | Lean heartbeats and Aesop's normalization steps |
-| Avoid drawing a contradictory context | Which premises can be used to prove `False` | Lean's `contradiction` tactic |
-| See just the facts about this value | Which terms connect facts to the root and which facts supply rows | The original proof terms and their types |
-| Evaluate an observation that depends on an ordering | Which proposition would settle it | Simplification and Lean's `omega` tactic |
+| `fyi`, `nvm`, and inspecting one proof | Admit only the permitted premises and preserve their original scope | Lean local contexts and assertions |
+| Shared, labelled unknowns and structural refinements | Expose conjunctions and existential bodies; reuse a named witness whose body is already represented | Lean eliminators, `Classical.choose`, and `simp` |
+| A derived existential followed by another rule | Register standard Lean eliminators as forward rules | Aesop normalization, matching, indexing, and chaining |
+| Evidence usable after automation returns | Close a temporary goal for each result and check the exported proof | Lean metavariable substitution and kernel checking |
+| Responsive inspection and honest limit warnings | Cap admitted evidence; retain a checkpoint and probe at the step boundary | Lean heartbeats and Aesop's normalization driver |
+| No ordinary diagram from contradictory premises | Ask for a proof of `False` using only admitted premises | Lean `contradiction` |
+| A symbolic observation blocked on an ordering | Form the specific proposition needed by that observation | Existing selector simplification and Lean `omega` |
 
-A witness need only satisfy the facts we use. If the body of an existential
-never mentions the witness, Spytial adds no atom or synthetic `Nonempty` fact.
-Each inspection makes these choices afresh.
+We keep the proofs and witness terms needed for this inspection. A vacuous
+binder introduces no display atom or synthetic `Nonempty` fact.
 
 ## Why normalization rather than just `saturate`?
 
@@ -213,14 +189,13 @@ Q w → R w → S
 Ordinary `saturate` does not run `simp` between applications. For example,
 `P → ¬¬Q` followed by `Q → S` needs the intermediate double negation simplified.
 Spytial uses Aesop's existing normalization driver, which handles that
-alternation too. [Context preparation tests](../SpytialTests/ContextPreparationTest.lean)
-check both cases directly and verify nested dependent choices in the
-original scope. After automation Spytial selects the propositions to show
-and keeps shared witness labels.
+alternation too. Tests of context preparation exercise both cases directly and
+check nested dependent choices in the original scope. After automation
+Spytial selects the propositions to draw and keeps shared witness labels.
 
 The integration uses the normalization API in the pinned Aesop dependency,
-including its stateful forward engine. This is an internal API. When upgrading
-Aesop, run the context preparation and downstream inspection tests.
+including its stateful forward engine. It is an internal API, so dependency
+upgrades must run the context preparation and downstream smoke tests.
 
 ## Relation to lemma synthesis
 

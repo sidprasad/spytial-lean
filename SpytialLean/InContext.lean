@@ -251,7 +251,6 @@ private meta def walkFact (cfg : WalkConfig) (proposition : Expr) (shape : PropT
         pure (← get).applicationAtoms[(⟨source⟩ : ExprStructEq)]?
   let mut anchors := initialAnchors
   let mut atomIds := #[]
-  let mut types := #[]
   for rawArgument in rawArguments do
     let argument ← contextArgument cfg rawArgument
     let mut atomId? := if atomIds.size + 1 == rawArguments.size then observedResult? else none
@@ -277,16 +276,15 @@ private meta def walkFact (cfg : WalkConfig) (proposition : Expr) (shape : PropT
         anchors := anchors.push (argument, atomId)
         pure atomId
     atomIds := atomIds.push atomId
-    types := types.push rawTypes[types.size]!
     -- Keep the source term even if a proved equality refined this endpoint.
     modify fun state => state.rememberSelectorTerm rawArgument atomId
   -- An observation may already have emitted the graph point established by
   -- this equation. Relations contain tuples, not one copy per justification.
   let meaning := Inspection.RelationMeaning.application shape.application shape.columns
     shape.result?.isSome
-  modify fun state => state.emitTuple relationId relation meaning { atoms := atomIds, types }
   if cfg.recordFactTargets then
     modify (·.rememberTuple proposition relationId atomIds)
+  modify (·.emitTuple relationId relation meaning { atoms := atomIds, types := rawTypes })
   return anchors
 
 private meta def contextWalkConfig (context : InspectionContext) (baseConfig : WalkConfig)
@@ -487,6 +485,16 @@ private meta def relationalizeContextInspection (context : InspectionContext)
         anchors ← walkFact config proposition shape anchors
       addActiveDomainObservations config observations
       return rootId
+    -- Start from the supported propositions, even if the walk missed a whole relation.
+    -- Pick the occurrence used for each argument when several atoms share a value.
+    let required ← rows.mapM fun (p, shape) => do
+      let args := shape.arguments
+      let some bound := (state.termTuples.getD ⟨p⟩ #[]).find? fun t =>
+          t.atoms.size == args.size && (t.atoms.zip args).all fun (a, arg) =>
+            (state.selectorTermIndex.getD a #[]).any (·.equal arg)
+        | throwError "spytial: no atom assignment for {p}"
+      return (bound.relation, bound.atoms)
+    let state := { state with inputs.facts := required ++ state.inputs.facts }
     let state ← labelRefinedLocals (selectedRoot?.getD context.root) rootId refinements state
     let facts ← propositions.mapM fun p => return (← ppExpr p).pretty
     let factTargets ← if propositions.isEmpty then pure #[] else do

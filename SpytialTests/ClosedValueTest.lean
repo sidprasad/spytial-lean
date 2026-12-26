@@ -48,6 +48,7 @@ private meta def check (value : Expr) : MetaM Unit := do
   unless result.roundTrip.getUsedConstants.contains ``Structural.reify_relationalize_of_lossless do
     throwError "production did not reuse the universal theorem"
   checkWithKernel result.roundTrip
+  discard <| result.certifyCoverage
   let proof ← result.certify value
   let emitted := (← inferType proof).getAppArgs[0]!
   unless ← isDefEq emitted (toExpr result.datum) do

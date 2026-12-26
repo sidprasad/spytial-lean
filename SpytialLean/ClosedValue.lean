@@ -40,7 +40,8 @@ private meta structure Prepared where
   meanings : Inspection.Meanings := {}
 
 private meta inductive Source where
-  | node (original : Expr) (atom : Inspection.AtomMeaning) (fields : List (String × Source))
+  | node (typeName : String) (original : Expr) (atom : Inspection.AtomMeaning)
+      (fields : List (String × Source))
 
 private meta def decline : MetaM α := throwError "not an ordinary certified closed value"
 
@@ -116,16 +117,19 @@ private meta partial def prepare (filterProofs : Bool) (original : Expr) (node :
           fields := (name, source) :: fields
         unless remaining.isEmpty do liftM decline
         pure fields.reverse
-  return .node original ⟨reduced, reduced.getAppArgs⟩ fields
+  return .node typeName original ⟨reduced, reduced.getAppArgs⟩ fields
 
 -- Reused atoms retain their first representative; aliases are recorded in the same postorder as
 -- walkExpr's withSelectorTerm. No source values are decoded from labels.
 private meta partial def attach (datum : JsonDataInstance) (root : String) :
     Source → StateT WalkState MetaM Unit
-  | .node original atom fields => do
+  | .node typeName original atom fields => do
       unless (← get).provenance.contains root do
         modify fun s => { s.bindAtom root atom.term atom.arguments with
           provenance := s.provenance.insert root atom.term }
+        if let .const ctor _ := atom.term.getAppFn then
+          modify fun s => { s with
+            inputs := s.inputs.constructor root typeName ctor.toString (fields.map Prod.fst) }
         for (name, child) in fields do
           let .ok childRoot := datum.child root name | liftM decline
           attach datum childRoot child
@@ -160,12 +164,9 @@ public meta def relationalize? (value : Expr) (cfg : WalkConfig := {})
     let (source, prepared) ← (prepare cfg.filterProofs value node).run {}
     let (root, engine) := Engine.empty.addNode node
     let (_, state) ← (attach engine.graph.toDataInstance root source).run
-      { meanings := prepared.meanings }
-    return some {
-      output := state.meanings.finish engine.graph root
-      program, roundTrip := proof
-      prov := state.provenance
-      evidence := { terms := state.selectorTerms } }
+      { meanings := prepared.meanings, atoms := engine.graph.atoms,
+        relations := engine.graph.relations }
+    return some { toInspectionResult := state.finish root #[], program, roundTrip := proof }
   catch error =>
     trace[spytial.closedValue] "using expression walk: {error.toMessageData}"
     saved.restore

@@ -21,6 +21,27 @@ open RelationalizerCore
 @[expose] public def fieldAt? (node : Node T V) (path : List String) : Option (Node T V) :=
   path.foldlM (fun parent name => (fields parent).lookup name) node
 
+/-- A structural node exposes its literal or constructor and one edge per field. -/
+public theorem representsAt_succ_iff {datum : JsonDataInstance} {root : String} {fuel : Nat}
+    {identity : Identity T V} {type : String} {head : Head} {children : List (String × Node T V)} :
+    representsAt datum root (fuel + 1) (.value identity type head children) = true ↔
+      headRepresents datum root type head true = true ∧
+      ∀ field ∈ children, ∃ id, datum.child root field.1 = .ok id ∧
+        representsAt datum id fuel field.2 = true := by
+  have child_iff (field : String × Node T V) :
+      datum.childRepresentsWith root field.1 (fun id _ => representsAt datum id fuel field.2)
+          field.2 = true ↔
+        ∃ id, datum.child root field.1 = .ok id ∧ representsAt datum id fuel field.2 = true := by
+    unfold JsonDataInstance.childRepresentsWith
+    cases datum.child root field.1 <;> simp
+  cases head with
+  | literal =>
+    cases found : datum.expectAtom root type <;>
+      simp [representsAt, headRepresents, found, List.all_eq_true, child_iff]
+  | ctor =>
+    simp [representsAt, headRepresents, JsonDataInstance.constructorRepresents_iff,
+      List.all_eq_true, child_iff]
+
 private theorem followFields_represents {datum : JsonDataInstance} {node target : Node T V}
     {path : List String} {root : String} {fuel : Nat}
     (atPath : fieldAt? node path = some target)
@@ -50,18 +71,6 @@ private theorem followFields_represents {datum : JsonDataInstance} {node target 
 
 end StructuralEncoding.Node
 
-/-!
-# What survives below the root?
-
-One way to inspect part of a value is to reconstruct the whole value and then project
-out the part of interest. Can we reverse the order? Follow the field relations in the
-datum first, then decode just the value we reach.
-
-The path theorem says that these two orders agree. The second needs a decoder only at
-the destination. In particular, we can use it even when we have no decoder for the
-enclosing structure.
--/
-
 namespace Structural
 
 open StructuralEncoding StructuralExposure
@@ -81,14 +90,6 @@ public theorem reify_fieldPath_of_represents {datum : RootedJsonDataInstance}
   rw [reached]
   exact StructuralReification.decodeAt_complete (representsAt_of_node subvalue)
 
-/-- Sharing need only preserve this particular value. -/
-public theorem reify_fieldPath_of_coherent (value : α) {path : List String} {part : β}
-    (coherent : Node.Coherent (nodeOf value))
-    (atPath : Node.fieldAt? (nodeOf value) path = some (nodeOf part)) :
-    reifyFieldPath (relationalizeCandidate value) path = .ok part :=
-  reify_fieldPath_of_represents
-    (walk_coherent_represents _ (nodeOf_wellFormed value) coherent) atPath
-
 /-- Keeping occurrences separate removes the sharing premise, also for nested paths. -/
 public theorem reify_fieldPath_asWritten (value : α) {path : List String} {part : β}
     (atPath : Node.fieldAt? (nodeOf value) path = some (nodeOf part)) :
@@ -101,7 +102,8 @@ public theorem reify_fieldPath [LosslessIdentity α] (value : α) {path : List S
     (atPath : StructuralEncoding.Node.fieldAt? (StructuralExposure.nodeOf value) path =
       some (StructuralExposure.nodeOf part)) :
     reifyFieldPath (relationalizeCandidate value) path = .ok part :=
-  reify_fieldPath_of_coherent value (LosslessIdentity.coherent value) atPath
+  reify_fieldPath_of_represents
+    (walk_coherent_represents _ (nodeOf_wellFormed value) (LosslessIdentity.coherent value)) atPath
 
 /-- Distinct values of the same losslessly exposed type have distinct rooted encodings. -/
 public theorem relationalizeCandidate_injective [LosslessIdentity α] :

@@ -19,7 +19,7 @@ open Lean Meta
 
 public meta register_option spytial.certifyInspection : Bool := {
   defValue := false
-  descr := "kernel-check the root and every row of the emitted inspection"
+  descr := "kernel-check the root, rows and coverage of the emitted inspection"
 }
 
 namespace Inspection
@@ -226,14 +226,13 @@ private def proveTuple (level : Level) (evidence : PredicateEvidence)
 private def every (proofs : Array Expr) : MetaM Expr :=
   mkAndIntroN (proofs.toList ++ [mkConst ``True.intro])
 
-/-- Prove the rows of the richer datum first. Apply the projection theorem, and
-ask the kernel to check its conclusion against the exact value sent to the widget. -/
+/-- Check the root and row proofs against the exact projection sent to the widget. -/
 private def check (subject : Expr) (result : InspectionResult) :
     MetaM (RootedJsonDataInstance × Expr) := do
   let d := result.output
   let projected := d.project
   -- Give a short diagnostic before building the proof. The kernel checks this
-  -- condition again by reduction when it checks Datum.Justified.mk below.
+  -- condition again by reduction when it checks Certified.mk below.
   unless validData projected do
     throwError "check the root, the atom and relation IDs, and the types of the columns"
   let evidence ← preparePredicateEvidence result.evidence
@@ -265,7 +264,6 @@ private def check (subject : Expr) (result : InspectionResult) :
   let output := mkApp5 (mkConst ``Datum.mk [level, level]) value rel (toExpr d.root)
     (← quoteEntries (mkConst ``JsonAtom) value values)
     (← quoteEntries (mkConst ``JsonRelation) rel (meanings.map fun (r, p) => (toExpr r, p)))
-  let interp := mkApp (mkConst ``Datum.interpretation [level]) output
   let datum := toExpr projected
   let root := (← lookup atoms d.root).term
   let same ← prove evidence (← mkEq root subject)
@@ -280,10 +278,9 @@ private def check (subject : Expr) (result : InspectionResult) :
       catch ex =>
         throwError "could not justify a row of '{r.name}'\n{ex.toMessageData}")
   let input ← pack level subject
-  let justified := mkApp5 (mkConst ``Datum.Justified.mk [level]) output input
-    (← mkEqRefl (mkConst ``Bool.true)) rootProof (← every rows)
-  let proof := mkApp3 (mkConst ``Datum.Justified.sound [level]) output input justified
-  let claim := mkApp3 (mkConst ``Certified [level]) datum input interp
+  let proof := mkApp7 (mkConst ``Certified.mk [level]) datum input output
+    (← mkEqRefl datum) (← mkEqRefl (mkConst ``Bool.true)) rootProof (← every rows)
+  let claim := mkApp3 (mkConst ``Certified [level]) datum input output
   return (projected, ← checkInspectionProof claim proof)
 
 end
@@ -303,11 +300,23 @@ public meta def InspectionResult.certify (result : InspectionResult) (subject : 
     MetaM Expr := do
   return (← result.certifiedProjection subject).2
 
+/-- Prove coverage for the inputs to this walk, independently of soundness. -/
+public meta def InspectionResult.certifyCoverage (result : InspectionResult) : MetaM Expr := do
+  let q := result.inputs
+  unless q.check result.data do
+    throwError "spytial: missing a field, fact or observation in the emitted datum"
+  let inputs := mkApp4 (mkConst ``Inspection.Inputs.mk) (toExpr q.fields) (toExpr q.tables)
+    (toExpr q.facts) (toExpr q.applications)
+  let data := toExpr result.data
+  let proof := mkApp3 (mkConst ``Inspection.coverage) data inputs (← mkEqRefl (mkConst ``true))
+  checkInspectionProof (mkApp2 (mkConst ``Inspection.Covers) data inputs) proof
+
 /-- All display commands use this projection. When checking is enabled we return
 the very data whose root and rows the kernel checked in the original context. -/
 public meta def InspectionResult.projectForDisplay (result : InspectionResult) (subject : Expr) :
     MetaM RootedJsonDataInstance := do
   if spytial.certifyInspection.get (← getOptions) then
+    discard <| result.certifyCoverage
     return (← result.certifiedProjection subject).1
   return result.output.project
 

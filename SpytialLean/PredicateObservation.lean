@@ -54,6 +54,7 @@ public meta def observePredicates (result : InspectionResult) (datum : Expr)
     let prepared ← preparePredicateEvidence ctx.evidence
     let mut relations := result.output.relations.toArray
     let mut evidence := ctx.evidence
+    let mut inputs := result.inputs
     for (predicate, index) in predicates.zipIdx do
       let kind ← classifyLeanRel predicate
       unless kind.shape matches .pred true do
@@ -74,22 +75,20 @@ public meta def observePredicates (result : InspectionResult) (datum : Expr)
       if points > 4096 then
         throwError "observing {name} would query {points} tuples; the limit is 4096"
       let constructors ← predicateConstructors predicate
-      let rec visit (columns : List (Array (String × Expr))) (args : Array Expr)
-          (ids : Array String) : StateT (JsonRelation × SelectorEvidence) MetaM Unit := do
-        match columns with
-        | col :: rest =>
-          for (id, term) in col do visit rest (args.push term) (ids.push id)
-        | [] =>
-          if (← get).1.tuples.any (·.atoms == ids) then return
-          let claim := mkAppN predicate args
-          let some proof ← liftM (proveObservedTuple? claim prepared constructors) | return
-          modify fun (rel, ev) => ({ rel with tuples := rel.tuples.push { atoms := ids, types } },
-            { ev with proofs := ev.proofs.push proof })
-      let (_, (observed, updatedEvidence)) ← (visit columns.toList #[] #[]).run (relation, evidence)
-      evidence := updatedEvidence
+      inputs := { inputs with tables := (id, none) :: inputs.tables }
+      let mut observed := relation
+      let queries := if points == 0 then [] else Inspection.points (columns.toList.map Array.toList)
+      for query in queries do
+        let ids := (query.map Prod.fst).toArray
+        unless observed.tuples.any (·.atoms == ids) do
+          let claim := mkAppN predicate (query.map Prod.snd).toArray
+          let some proof ← proveObservedTuple? claim prepared constructors | continue
+          evidence := { evidence with proofs := evidence.proofs.push proof }
+          observed := { observed with tuples := observed.tuples.push { atoms := ids, types } }
+        inputs := { inputs with facts := (id, ids) :: inputs.facts }
       relations := match existing with
         | some i => relations.set! i (observed, declarations)
         | none => relations.push (observed, declarations)
-    return { result with output.relations := relations.toList, evidence }
+    return { result with output.relations := relations.toList, evidence, inputs }
 
 end SpytialLean

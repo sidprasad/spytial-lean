@@ -55,6 +55,23 @@ variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signatu
 
 end Proposition
 
+/--
+Which propositions did Spytial retain? We need their syntax to answer that.
+Two propositions can hold in exactly the same worlds and ask us to draw
+different rows. We interpret the propositions when we ask if they hold.
+-/
+structure ContextEvidence {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
+    {base : Signature Ty} {context : Context World}
+    (sem : Semantics World L base context) (Root : Type x) where
+  root : World → Root
+  facts : List (Proposition L base)
+  truncated : Bool := false
+
+@[expose] def ContextEvidence.Sound {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
+    {base : Signature Ty} {context : Context World} {sem : Semantics World L base context}
+    {Root : Type x} (evidence : ContextEvidence sem Root) : Prop :=
+  ∀ {p}, p ∈ evidence.facts → Entails context (p.fact sem)
+
 namespace Semantics
 
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
@@ -180,11 +197,11 @@ public theorem decode_sound (sem : Semantics World L base context)
 
 /-- A kernel-checked context preparation fact and successful decoding suffice to prove the emitted tuple. -/
 public theorem checked_decode_holds (sem : Semantics World L base context)
-    {KnowledgeRoot : Type x} {knowledge : ContextEvidence World KnowledgeRoot}
+    {KnowledgeRoot : Type x} {knowledge : ContextEvidence sem KnowledgeRoot}
     {proposition : Proposition L base}
     {tuple : Tuple (base.withFields L) (Atom context sem.model)}
-    (knowledgeSound : knowledge.Sound context)
-    (known : proposition.fact sem ∈ knowledge.facts) (decoded : sem.Decodes proposition tuple)
+    (knowledgeSound : knowledge.Sound)
+    (known : proposition ∈ knowledge.facts) (decoded : sem.Decodes proposition tuple)
     (world : World) (compatible : context world) : tuple.Holds world compatible :=
   (sem.decode_sound decoded).mp (knowledgeSound known world compatible compatible)
 

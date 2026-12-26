@@ -34,10 +34,6 @@ variable {E : Type u} {T : Type v} [BEq T]
 /-- Compare the terms in two facts after expanding local aliases and known values. -/
 def sharesTerm (seen next : List T) : Bool := next.any seen.contains
 
-theorem sharesTerm_iff {seen next : List T} :
-    sharesTerm seen next ↔ ∃ t ∈ next, ∃ s ∈ seen, t == s := by
-  simp only [sharesTerm, List.any_eq_true, List.contains_iff_exists_mem_beq]
-
 /-- A finite chain of eligible facts from the root. Only the terms in common
 matter here. A term can occur in any argument of a relation. -/
 inductive Connected (rootTerms : List T) (facts : List (Candidate E T)) :
@@ -151,39 +147,9 @@ theorem selected_iff {rootTerms : List T} :
     f ∈ select rootTerms facts ↔ Connected rootTerms facts f := by
   rw [select, List.mem_filter, reached_iff]
 
-/-- To show that a fact stays out, we can give a whole group of facts that
-stays out. Its eligible members miss all the root terms. Every eligible
-fact that could connect them is in the group too. -/
-theorem omitted_iff {rootTerms : List T} :
-    f ∉ select rootTerms facts ↔
-      ∃ outside : Candidate E T → Prop, outside f ∧
-        ∀ g ∈ facts, g.eligible → outside g →
-          ¬ sharesTerm rootTerms g.terms ∧
-          ∀ h ∈ facts, h.eligible → sharesTerm h.terms g.terms → outside h := by
-  rw [selected_iff]
-  constructor
-  · intro missing
-    refine ⟨fun g => ¬ Connected rootTerms facts g, missing, ?_⟩
-    intro g mem ok out
-    exact ⟨fun hit => out (.direct mem ok hit),
-      fun _ _ _ hit prev => out (.through prev mem ok hit)⟩
-  · rintro ⟨outside, out, isolated⟩ path
-    induction path with
-    | direct mem ok touch => exact (isolated _ mem ok out).1 touch
-    | through prev mem ok hit ih =>
-      apply ih
-      apply (isolated _ mem ok out).2 _ _ _ hit
-      · cases prev <;> assumption
-      · cases prev <;> assumption
-
 /-- The proofs passed on to relationalization, in their original order. -/
 def proofs (rootTerms : List T) (facts : List (Candidate E T)) : List E :=
   (select rootTerms facts).map Candidate.proof
-
-theorem proof_iff {rootTerms : List T} {proof : E} :
-    proof ∈ proofs rootTerms facts ↔
-      ∃ g, Connected rootTerms facts g ∧ g.proof = proof := by
-  simp only [proofs, List.mem_map, selected_iff]
 
 end Candidate
 
@@ -202,13 +168,6 @@ can independently give us rows, including some of these same rows. -/
 def rows (inputs : List (Fact R)) : List R :=
   inputs.filterMap fun f => if f.suppliesValue then none else f.row?
 
-theorem row_iff {inputs : List (Fact R)} {row : R} :
-    row ∈ rows inputs ↔ ∃ g ∈ inputs, g.suppliesValue = false ∧ g.row? = some row := by
-  simp only [rows, List.mem_filterMap]
-  apply exists_congr
-  intro g
-  cases g.suppliesValue <;> simp
-
 /-- Which facts get a row when inspecting a value? Given the row descriptions
 for the selected proofs, we need both a chain to the value and a row we can
 draw. Intermediate facts in the chain needn't have rows of their own. -/
@@ -217,13 +176,9 @@ theorem rooted_row_iff {E : Type u} {T : Type w} [BEq T] {rootTerms : List T}
     row ∈ rows ((Candidate.proofs rootTerms facts).map describe) ↔
       ∃ g, Candidate.Connected rootTerms facts g ∧
         (describe g.proof).suppliesValue = false ∧ (describe g.proof).row? = some row := by
-  rw [row_iff]
-  simp only [Candidate.proofs, List.map_map, List.mem_map, Candidate.selected_iff]
-  constructor
-  · rintro ⟨_, ⟨g, path, rfl⟩, claim⟩
-    exact ⟨g, path, claim⟩
-  · rintro ⟨g, path, claim⟩
-    exact ⟨_, ⟨g, path, rfl⟩, claim⟩
+  simp only [rows, Candidate.proofs, List.filterMap_map, List.mem_filterMap, Function.comp_apply,
+    Candidate.selected_iff]
+  exact exists_congr fun g => by cases (describe g.proof).suppliesValue <;> simp
 
 end Fact
 

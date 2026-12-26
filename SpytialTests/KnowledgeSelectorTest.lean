@@ -15,6 +15,8 @@ set_option linter.unusedVariables false
 private meta def viewOf (root : Expr) : MetaM ContextView := do
   let (_, some view) ← inspectInContext root {} { simplify := true }
     | throwError "expected a consistent context view"
+  discard <| view.certify root
+  discard <| view.certifyCoverage
   return view
 
 private meta def assertSelection (view : ContextView) (predicate : Expr)

@@ -178,7 +178,7 @@ end TypeCollision
   for name in #[``pair_roundTrip, ``tree_roundTrip, ``list_roundTrip, ``lists_roundTrip,
       ``mixed_roundTrip, ``unshared_roundTrip, ``tree_sameName_roundTrip,
       ``tree_observation_roundTrip, ``Structural.relationalizeCandidate_represents,
-      ``Structural.reify_fieldPath_of_represents, ``Structural.reify_fieldPath_of_coherent,
+      ``Structural.reify_fieldPath_of_represents,
       ``Structural.reify_fieldPath_asWritten,
       ``Structural.reify_relationalize_of_lossless,
       ``Structural.reify_relationalize_of_sameStructure] do

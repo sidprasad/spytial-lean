@@ -2,7 +2,7 @@ module
 
 public import SpytialLean.Identity
 public meta import SpytialLean.MetaEncode
-meta import SpytialLean.InContext
+meta import SpytialLean.CertifyInspection
 meta import SpytialTests.WalkCanon
 
 open SpytialLean Lean Meta
@@ -29,6 +29,8 @@ private meta def view (root : Expr) (rootOnly := true) : MetaM ContextView := do
     { rootOnly, simplify := true } #[height root]
   if status.inconsistent || status.truncated then throwError "unexpected extraction status"
   let some result := result | throwError "missing context view"
+  discard <| result.certify root
+  discard <| result.certifyCoverage
   return result
 
 private meta def tuples (data : JsonDataInstance) (name : String) : Array JsonTuple :=

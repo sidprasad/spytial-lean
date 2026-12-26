@@ -120,11 +120,10 @@ mutual
 end
 
 mutual
-  /-- Number of nodes on a longest root-to-leaf path, counting both endpoints. -/
-  @[expose] public def depth : Node typeKey valueKey → Nat
+  def depth : Node typeKey valueKey → Nat
     | .value _ _ _ fields => depthFields fields + 1
 
-  @[expose] public def depthFields : List (String × Node typeKey valueKey) → Nat
+  def depthFields : List (String × Node typeKey valueKey) → Nat
     | [] => 0
     | (_, child) :: fields => max (depth child) (depthFields fields)
 end
@@ -199,57 +198,6 @@ end
           datum.childRepresentsWith root name
             (fun childRoot _ => representsAt datum childRoot fuel child) child
 termination_by fuel => fuel
-
-/-- A structural node exposes its literal or constructor and one edge per field. -/
-public theorem representsAt_succ_iff {datum : JsonDataInstance} {root : String} {fuel : Nat}
-    {identity : Identity T V} {type : String} {head : Head} {children : List (String × Node T V)} :
-    representsAt datum root (fuel + 1) (.value identity type head children) = true ↔
-      headRepresents datum root type head true = true ∧
-      ∀ field ∈ children, ∃ id, datum.child root field.1 = .ok id ∧
-        representsAt datum id fuel field.2 = true := by
-  have child_iff (field : String × Node T V) :
-      datum.childRepresentsWith root field.1 (fun id _ => representsAt datum id fuel field.2)
-          field.2 = true ↔
-        ∃ id, datum.child root field.1 = .ok id ∧ representsAt datum id fuel field.2 = true := by
-    unfold JsonDataInstance.childRepresentsWith
-    cases datum.child root field.1 <;> simp
-  cases head with
-  | literal =>
-    cases found : datum.expectAtom root type <;>
-      simp [representsAt, headRepresents, found, List.all_eq_true, child_iff]
-  | ctor =>
-    simp [representsAt, headRepresents, JsonDataInstance.constructorRepresents_iff,
-      List.all_eq_true, child_iff]
-
-private theorem depthFields_le_iff {fields : List (String × Node T V)} {k : Nat} :
-    depthFields fields ≤ k ↔ ∀ field ∈ fields, depth field.2 ≤ k := by
-  induction fields with
-  | nil => simp [depthFields]
-  | cons field fields ih =>
-    cases field
-    simp [depthFields, Nat.max_le, ih]
-
-/-- Once we know that an atom represents a node, its depth is the exact amount of
-recursion needed to check it. Each field starts with the same remaining allowance. -/
-public theorem representsAt_iff_depth {d : JsonDataInstance} {a : String} {k : Nat}
-    {n : Node T V} (represented : representsAt d a k n = true) (m : Nat) :
-    representsAt d a m n = true ↔ depth n ≤ m := by
-  induction k generalizing a n m with
-  | zero => simp [representsAt] at represented
-  | succ k ih =>
-    cases n with | value identity type head fields =>
-    cases m with
-    | zero => simp [representsAt, depth]
-    | succ m =>
-      obtain ⟨valid, children⟩ := representsAt_succ_iff.mp represented
-      rw [representsAt_succ_iff, and_iff_right valid, depth, Nat.succ_le_succ_iff,
-        depthFields_le_iff]
-      apply forall_congr'
-      intro field
-      apply forall_congr'
-      intro member
-      obtain ⟨child, found, rep⟩ := children field member
-      simp only [found, Except.ok.injEq, exists_eq_left', ih rep m]
 
 end Node
 

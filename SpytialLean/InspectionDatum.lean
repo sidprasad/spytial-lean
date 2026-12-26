@@ -1,6 +1,7 @@
 module
 
 public import SpytialLean.RelationalizerCore
+meta import SpytialLean.Types
 
 public section
 
@@ -23,114 +24,134 @@ structure Datum (α : Type u) (ρ : Type v) where
 @[expose] def Datum.project (d : Datum α ρ) : RootedJsonDataInstance :=
   ⟨d.root, ⟨⟨d.atoms.map Prod.fst⟩, ⟨d.relations.map Prod.fst⟩⟩⟩
 
-/-- Changing how we store the Lean terms and predicates leaves the diagram data alone. -/
-@[expose] def Datum.map (d : Datum α ρ) (atom : α → β) (rel : ρ → σ) : Datum β σ :=
-  ⟨d.root, d.atoms.map (Prod.map id atom), d.relations.map (Prod.map id rel)⟩
+/--
+What should I find if I look in the datum? For a field or a function
+application I only know the input. For a fact I know all the columns.
+A table can have no positive rows and still has to be there.
+-/
+structure Inputs where
+  fields : List (String × String) := []
+  tables : List (String × Option String) := []
+  facts : List (String × Array String) := []
+  applications : List (String × Array String) := []
 
-@[simp] theorem Datum.project_map (d : Datum α ρ) (atom : α → β) (rel : ρ → σ) :
-    (d.map atom rel).project = d.project := by
-  simp [map, project, Function.comp_def]
+/-- Take the data binders from the exposure, before visiting any of the children. -/
+@[expose] def Inputs.constructor (q : Inputs) (owner type ctor : String) (names : List String) :
+    Inputs :=
+  { q with
+    fields := (names.map fun name => (fieldRelationId type name, owner)) ++ q.fields
+    facts := (constructorRelationId ctor, #[owner]) :: q.facts }
 
-/-! The kernel reduces these lookups for every reference. Most IDs share a prefix.
-Comparing bytes from the end is cheaper. The next lemmas show that this gives
-ordinary string lookup and the usual check for duplicate IDs. -/
-namespace AtomId
+/-- Choose an input from each column, in column order. -/
+@[expose] def points : List (List α) → List (List α)
+  | [] => [[]]
+  | col :: rest =>
+    let tails := points rest
+    col.flatMap fun x => tails.map (x :: ·)
 
-@[expose] def key (x : String) := x.toByteArray.data.toList.reverse.map UInt8.toNat
-
-theorem key_inj {s t : String} : key s = key t ↔ s = t := by
-  simp only [key, List.map_inj_right (fun _ _ => UInt8.toNat_inj.mp),
-    List.reverse_inj, Array.toList_inj]
-  cases s
-  cases t
-  simp
-  exact ⟨ByteArray.ext, congrArg ByteArray.data⟩
-
-theorem key_beq (s t : String) : (key s == key t) = (s == t) := by
-  rw [Bool.eq_iff_iff]
-  simp [key_inj]
-
-@[expose] def lookup {α : Type u} (xs : List (String × α)) (id : String) : Option α :=
-  (xs.map fun (name, x) => (key name, x)).lookup (key id)
-
-@[simp] theorem lookup_eq {α : Type u} (entries : List (String × α)) (s : String) :
-    lookup entries s = entries.lookup s := by
-  unfold lookup
-  induction entries with
-  | nil => rfl
-  | cons entry xs ih =>
-    cases entry
-    simp [List.lookup_cons, key_beq, ih]
-
-theorem nodup_key (xs : List String) : (xs.map key).Nodup ↔ xs.Nodup := by
-  induction xs with
-  | nil => simp
-  | cons x xs ih => simp [List.nodup_cons, List.mem_map, key_inj, ih]
-
-end AtomId
+/-- A predicate observation asks once about each choice of a represented atom
+in each column. Proof search may leave any of these questions open. -/
+theorem observation_inputs {α : Type u} {columns : List (List α)} {xs : List α} :
+    xs ∈ points columns ↔
+      xs.length = columns.length ∧ ∀ pair ∈ xs.zip columns, pair.1 ∈ pair.2 := by
+  induction columns generalizing xs with
+  | nil => simp [points]
+  | cons col rest ih =>
+    cases xs <;> simp [points, ih, and_comm, and_left_comm, and_assoc]
 
 end SpytialLean.Inspection
 
-namespace SpytialLean
-
-/-- Does the relation contain this particular row of atoms? Different proofs
-of the row give the reader the same information. -/
-def JsonDataInstance.HasRow (data : JsonDataInstance) (id : String) (atoms : Array String) : Prop :=
-  ∃ r ∈ data.relations, r.id = id ∧ ∃ t ∈ r.tuples, t.atoms = atoms
-
-namespace RelationalizerCore
+namespace SpytialLean.RelationalizerCore
 
 /-- Pair the atoms and relations with their meanings in the order the graph gives them. -/
 @[expose] def Graph.finish (g : Graph) (root : String) (atom : String → α) (rel : String → ρ) :
-    Inspection.Datum α ρ where
-  root := root
-  atoms := g.atoms.toList.map fun a => (a, atom a.id)
-  relations := g.relations.toArray.toList.map fun (id, r) =>
-    (⟨id, r.name, r.types, r.tuples⟩, rel id)
+    Inspection.Datum α ρ :=
+  let d := g.toDataInstance
+  ⟨root, d.atoms.toList.map fun a => (a, atom a.id),
+    d.relations.toList.map fun r => (r, rel r.id)⟩
 
 /-- This is the very datum used by the structural reconstruction proofs. -/
 theorem Graph.project_finish (g : Graph) (root : String) (atom : String → α) (rel : String → ρ) :
     (g.finish root atom rel).project = ⟨root, g.toDataInstance⟩ := by
-  simp [finish, Inspection.Datum.project, toDataInstance, Function.comp_def]
-  apply Array.ext'
-  simp
+  simp [finish, Inspection.Datum.project, Function.comp_def]
 
-/-- Add a row, optionally sharing it with an earlier observation or fact. -/
-@[expose] def Graph.emitTuple (g : Graph) (id name : String) (tuple : JsonTuple)
-    (deduplicate := true) : Graph :=
-  if deduplicate && g.relations[id]?.any (fun r => r.tuples.any (·.atoms == tuple.atoms)) then g
-  else g.addTuple name tuple.types tuple id
+end SpytialLean.RelationalizerCore
 
-private theorem Graph.row_iff (g : Graph) (id : String) (atoms : Array String) :
-    g.toDataInstance.HasRow id atoms ↔
-      ∃ r, g.relations[id]? = some r ∧ ∃ t ∈ r.tuples, t.atoms = atoms := by
-  simp only [JsonDataInstance.HasRow, toDataInstance, Array.mem_map]
-  constructor
-  · rintro ⟨_, ⟨⟨key, r⟩, mem, rfl⟩, rfl, row⟩
-    exact ⟨r, Std.HashMap.mem_toArray_iff_getElem?_eq_some.mp mem, row⟩
-  · rintro ⟨r, lookup, row⟩
-    exact ⟨_, ⟨(id, r), Std.HashMap.mem_toArray_iff_getElem?_eq_some.mpr lookup, rfl⟩, rfl, row⟩
+end
 
-/-- After emitting a row, the datum contains exactly the rows it already had
-and this one. This holds even when two justifications yield the same row. -/
-theorem Graph.row_emit_iff (g : Graph) (id name : String) (tuple : JsonTuple)
-    (deduplicate : Bool) (wanted : String) (atoms : Array String) :
-    (g.emitTuple id name tuple deduplicate).toDataInstance.HasRow wanted atoms ↔
-      g.toDataInstance.HasRow wanted atoms ∨ (id = wanted ∧ tuple.atoms = atoms) := by
-  rw [row_iff, row_iff, emitTuple]
-  split
-  · next found =>
-      refine ⟨Or.inl, ?_⟩
-      rintro (old | ⟨rfl, rfl⟩)
-      · exact old
-      simp only [Bool.and_eq_true, Option.any_eq_true, Array.any_eq_true', beq_iff_eq] at found
-      exact found.2
-  · by_cases same : id = wanted
-    · subst wanted
-      cases lookup : g.relations[id]? <;>
-        simp [addTuple, Std.HashMap.getD_eq_getD_getElem?, lookup, Array.mem_push]
-    · simp [addTuple, Std.HashMap.getElem?_insert, same]
+namespace SpytialLean.Inspection
 
-end RelationalizerCore
+open Lean Meta
 
-end SpytialLean
+public meta section
+
+/-- Which term does this atom stand for? If we opened a constructor, keep its
+arguments as well. They will witness the constructor and field rows. -/
+structure AtomMeaning where
+  term : Expr
+  arguments : Array Expr := #[]
+
+/-- An argument can be fixed in the Lean call or supplied by a column of a row. -/
+inductive Argument where
+  | fixed (term : Expr)
+  | column
+  deriving BEq, Inhabited
+
+/-- What would it mean for a row to hold? The predicate or function already has
+its captured arguments fixed. A field position counts from the beginning of
+the constructor application, including the type parameters. -/
+inductive RelationMeaning where
+  | predicate (predicate : Expr) (args : List Argument)
+  | function (fn : Expr) (args : List Argument)
+  | constructor (ctor : Expr)
+  | field (ctor : Expr) (position : Nat)
+  | scrutinee (matcher : Expr) (position : Nat) (argument : Expr)
+  | table (field? : Option (Expr × Nat)) (owner : Expr) (columns : Array Expr) (function : Bool)
+  deriving BEq, Inhabited
+
+/-- Save argument positions, not just their values. Two equal arguments can be
+independent columns, or one can be fixed and the other a column. -/
+def RelationMeaning.application (app : Expr) (positions : Array Nat) (graph : Bool) :
+    RelationMeaning :=
+  let args := app.getAppArgs.zipIdx.toList.map fun (arg, i) =>
+    if positions.contains i then Argument.column else .fixed arg
+  if graph then .function app.getAppFn args else .predicate app.getAppFn args
+
+/-- Merging two tuples must not lose the fact that their sources may disagree.
+Keep the declarations for one ID until Lean can compare them in the original context. -/
+structure Declaration where
+  id : String
+  meaning : RelationMeaning
+  deriving BEq
+
+/-- The walker builds these two tables as it allocates atoms and emits rows. -/
+structure Meanings where
+  atoms : Std.HashMap String AtomMeaning := {}
+  relations : Std.HashMap String (List Declaration) := {}
+
+def Meanings.atom (m : Meanings) (id : String) (term : Expr) (arguments : Array Expr := #[]) :
+    Meanings :=
+  { m with atoms := m.atoms.insertIfNew id ⟨term, arguments⟩ }
+
+def Declaration.add (ds : List Declaration) (id : String) (meaning : RelationMeaning) :
+    List Declaration :=
+  let decl := { id, meaning : Declaration }
+  if ds.contains decl then ds else decl :: ds
+
+def Meanings.declare (m : Meanings) (id : String) (meaning : RelationMeaning) : Meanings :=
+  let entries := Declaration.add (m.relations.getD id []) id meaning
+  { m with relations := m.relations.insert id entries }
+
+/-- The constructor and field names come from the very declaration we opened. -/
+def Meanings.openConstructor (m : Meanings) (id : String) (term ctor : Expr)
+    (arguments : Array Expr) : Meanings :=
+  let m := { m with atoms := m.atoms.insert id ⟨term, arguments⟩ }
+  m.declare (constructorRelationId ctor.constName!.toString) (.constructor ctor)
+
+/-- An extension can draw an atom or relation without specifying a Lean meaning.
+Such an entry is visible in the projection and blocks certification. -/
+abbrev Output := Datum (Option AtomMeaning) (List Declaration)
+
+end
+
+end SpytialLean.Inspection
