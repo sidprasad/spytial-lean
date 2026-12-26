@@ -247,7 +247,11 @@ meta def preparePredicateEvidence (evidence : SelectorEvidence) :
     unless ← isProp proposition do continue
     let proof ← checkPredicateProof proposition proof
     facts := facts.push (proposition, proof)
-    theorems ← theorems.add (.other (.num `spytial.selector facts.size)) #[] proof
+    -- A closed value can determine a variable on either side of an equality.
+    let rule ← match proposition.eq? with
+      | some (_, lhs, .fvar _) => if lhs.hasFVar then pure proof else mkEqSymm proof
+      | _ => pure proof
+    theorems ← theorems.add (.other (.num `spytial.selector facts.size)) #[] rule
   let simpContext ← Simp.mkContext
     (config := { maxSteps := 1000, autoUnfold := true })
     (simpTheorems := #[theorems]) (congrTheorems := ← getSimpCongrTheorems)

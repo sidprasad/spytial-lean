@@ -3,6 +3,7 @@ module
 public import SpytialLean.ReifyInstances
 public import SpytialLean.LosslessIdentity
 public import SpytialLean.ReconstructionInvariance
+public import SpytialLean.StructuralReconstruction
 public meta import SpytialLean.LosslessIdentityDeriving
 public meta import SpytialLean.ReifyInstances
 public meta import Lean.Util.CollectAxioms
@@ -128,6 +129,13 @@ example : True := by
   fail_if_success have : LosslessIdentity Lossy := by spytial_lossless
   trivial
 
+-- The raw identity merges parent and child. Keeping occurrences separate lets us
+-- recover the nested value without assuming LosslessIdentity for the enclosing type.
+example (n : Nat) :
+    reifyFieldPath (Structural.relationalizeAsWritten (Lossy.next (.leaf n)))
+      ["child", "value"] = .ok n :=
+  Structural.reify_fieldPath_asWritten _ (by cbv)
+
 namespace TypeCollision
 
 -- Both selected value classifiers are injective, but the two types deliberately share a tag.
@@ -170,6 +178,8 @@ end TypeCollision
   for name in #[``pair_roundTrip, ``tree_roundTrip, ``list_roundTrip, ``lists_roundTrip,
       ``mixed_roundTrip, ``unshared_roundTrip, ``tree_sameName_roundTrip,
       ``tree_observation_roundTrip, ``Structural.relationalizeCandidate_represents,
+      ``Structural.reify_fieldPath_of_represents,
+      ``Structural.reify_fieldPath_asWritten,
       ``Structural.reify_relationalize_of_lossless,
       ``Structural.reify_relationalize_of_sameStructure] do
     let axioms ← Lean.collectAxioms name

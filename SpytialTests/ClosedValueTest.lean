@@ -48,6 +48,12 @@ private meta def check (value : Expr) : MetaM Unit := do
   unless result.roundTrip.getUsedConstants.contains ``Structural.reify_relationalize_of_lossless do
     throwError "production did not reuse the universal theorem"
   checkWithKernel result.roundTrip
+  discard <| result.certifyCoverage
+  let proof ← result.certify value
+  let emitted := (← inferType proof).getAppArgs[0]!
+  unless ← isDefEq emitted (toExpr result.datum) do
+    throwError "certified a different datum from the one produced by the typed walk"
+  checkWithKernel proof
   -- Independently check the exact compiled output as well as the pure program's theorem.
   discard <| Reify.certifyReification value result.datum
 
@@ -154,6 +160,7 @@ end DifferentValueIdentity
 
 -- The real command takes the typed route; optional certification still checks its concrete output.
 set_option spytial.certifyReification true in
+set_option spytial.certifyInspection true in
 #spytial sample
 
 run_cmd Lean.Elab.Command.liftTermElabM do

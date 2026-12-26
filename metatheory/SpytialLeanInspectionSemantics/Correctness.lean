@@ -21,11 +21,11 @@ namespace Exposes
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
   {context : Context World} {sem : Semantics World L base context}
   {program : Program L} {KnowledgeRoot : Type x}
-  {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+  {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
   {expression value : Term L sort} {exposure : Exposure}
 
 /-- Every exposure, by evaluation or by proof, exposes a value equal to the selected expression. -/
-public theorem equalInContext (knowledgeSound : knowledge.Sound context)
+public theorem equalInContext (knowledgeSound : knowledge.Sound)
     (implements : sem.Implements program)
     (exposes : Exposes sem program knowledge expression value exposure) :
     EqualInContext (sem.denote expression) (sem.denote value) := by
@@ -39,7 +39,7 @@ public theorem equalInContext (knowledgeSound : knowledge.Sound context)
         _ = sem.denote value world compatible := Eval.sound implements normalizes world compatible
 
 /-- The structural trace of any exposure is sound. -/
-public theorem structuralTrace_sound (knowledgeSound : knowledge.Sound context)
+public theorem structuralTrace_sound (knowledgeSound : knowledge.Sound)
     (implements : sem.Implements program)
     (exposes : Exposes sem program knowledge expression value exposure) :
     (sem.structuralTrace exposure (sem.denote expression) value).Sound :=
@@ -47,7 +47,7 @@ public theorem structuralTrace_sound (knowledgeSound : knowledge.Sound context)
 
 /-- Whatever the exposure, its structural trace erases to ordinary relationalization of the
 exposed value. -/
-public theorem erase_structuralTrace (knowledgeSound : knowledge.Sound context)
+public theorem erase_structuralTrace (knowledgeSound : knowledge.Sound)
     (implements : sem.Implements program)
     (exposes : Exposes sem program knowledge expression value exposure) :
     (sem.structuralTrace exposure (sem.denote expression) value).erase =
@@ -68,9 +68,9 @@ public theorem atom_eq_of_equalInContext {World : Type u} {Ty : Type v}
 public theorem Inspection.sound {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty}
     {base : Signature Ty} {context : Context World}
     {sem : Semantics World L base context} {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} {result : Trace context sem.model}
-    (implements : sem.Implements program) (knowledgeSound : knowledge.Sound context)
+    (implements : sem.Implements program) (knowledgeSound : knowledge.Sound)
     (inspection : Inspection sem program knowledge expression result) : result.Sound := by
   induction inspection with
   | opaqueTerm => exact Trace.sound_ofAtom _
@@ -90,12 +90,12 @@ namespace ExposureContribution
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
   {context : Context World} {sem : Semantics World L base context}
   {program : Program L} {KnowledgeRoot : Type x}
-  {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+  {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
   {expression : Term L sort}
 
 /-- Every inventoried exposure contribution is sound. -/
 public theorem trace_sound (contribution : ExposureContribution sem program knowledge expression)
-    (knowledgeSound : knowledge.Sound context) (implements : sem.Implements program) :
+    (knowledgeSound : knowledge.Sound) (implements : sem.Implements program) :
     contribution.trace.Sound :=
   contribution.evidence.structuralTrace_sound knowledgeSound implements
 
@@ -121,10 +121,9 @@ namespace WitnessContribution
 
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
   {context : Context World} {sem : Semantics World L base context}
-  {KnowledgeRoot : Type x} {knowledge : ContextEvidence World KnowledgeRoot}
 
 /-- A retained witness contributes an atom but no unsupported relational claim. -/
-public theorem trace_sound (contribution : WitnessContribution sem knowledge) :
+public theorem trace_sound (contribution : WitnessContribution sem) :
     contribution.trace.Sound :=
   Trace.sound_ofAtom _
 
@@ -134,11 +133,11 @@ namespace KnowledgeContribution
 
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
   {context : Context World} {sem : Semantics World L base context}
-  {KnowledgeRoot : Type x} {knowledge : ContextEvidence World KnowledgeRoot}
+  {KnowledgeRoot : Type x} {knowledge : ContextEvidence sem KnowledgeRoot}
 
 /-- Every inventoried decoded tuple is sound by the checked knowledge contract. -/
 public theorem trace_sound (contribution : KnowledgeContribution sem knowledge)
-    (knowledgeSound : knowledge.Sound context) : contribution.trace.Sound := by
+    (knowledgeSound : knowledge.Sound) : contribution.trace.Sound := by
   apply Trace.sound_ofTuple
   exact sem.checked_decode_holds knowledgeSound contribution.known contribution.decoded
 
@@ -161,7 +160,7 @@ public theorem inspect_contains_exposure
     {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
     {context : Context World} {sem : Semantics World L base context}
     {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} (plan : InspectionPlan sem program knowledge expression)
     (contribution : ExposureContribution sem program knowledge expression)
     (present : contribution ∈ plan.exposures) :
@@ -178,7 +177,7 @@ public theorem inspect_contains_knowledge
     {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
     {context : Context World} {sem : Semantics World L base context}
     {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} (plan : InspectionPlan sem program knowledge expression)
     (contribution : KnowledgeContribution sem knowledge)
     (present : contribution ∈ plan.tuples) :
@@ -195,9 +194,9 @@ public theorem inspect_contains_witness
     {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
     {context : Context World} {sem : Semantics World L base context}
     {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} (plan : InspectionPlan sem program knowledge expression)
-    (contribution : WitnessContribution sem knowledge)
+    (contribution : WitnessContribution sem)
     (present : contribution ∈ plan.witnesses) :
     contribution.trace.ContainedIn (inspect sem program knowledge expression plan) := by
   have listed : contribution.trace ∈ plan.witnesses.map WitnessContribution.trace :=
@@ -210,7 +209,7 @@ public theorem inspect_contains_computation
     {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
     {context : Context World} {sem : Semantics World L base context}
     {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} (plan : InspectionPlan sem program knowledge expression)
     (contribution : ComputationContribution sem program)
     (present : contribution ∈ plan.computations) :
@@ -226,9 +225,9 @@ public theorem inspect_sound
     {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
     {context : Context World} {sem : Semantics World L base context}
     {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
     {expression : Term L sort} (plan : InspectionPlan sem program knowledge expression)
-    (knowledgeSound : knowledge.Sound context) (implements : sem.Implements program) :
+    (knowledgeSound : knowledge.Sound) (implements : sem.Implements program) :
     (inspect sem program knowledge expression plan).Sound := by
   apply Trace.sound_union (Trace.sound_ofAtom _)
   apply Trace.sound_union
@@ -257,19 +256,14 @@ One existential proof produces one contextual atom satisfying both projected fac
 `inspect_reuses_existential_witness` below connects that term to decoded tuples and final output.
 -/
 public theorem checked_existential_has_shared_atom
-    {World : Type u} {Ty : Type v} {KnowledgeRoot : Type w}
+    {World : Type u} {Ty : Type v}
     {context : Context World} {signature : Signature Ty}
     {model : Model World signature} {sort : Ty}
-    {knowledge : ContextEvidence World KnowledgeRoot}
     {left right : World → model.Carrier sort → Prop}
-    (knowledgeSound : knowledge.Sound context)
-    (known : (fun world => ∃ value, left world value ∧ right world value) ∈ knowledge.facts) :
+    (proof : Entails context (fun world => ∃ value, left world value ∧ right world value)) :
     ∃ witness : Atom context model sort,
       (∀ world (compatible : context world), left world (witness world compatible)) ∧
       (∀ world (compatible : context world), right world (witness world compatible)) := by
-  have proof : Entails context
-      (fun world => ∃ value, left world value ∧ right world value) :=
-    knowledgeSound known
   let witness := fun world compatible => Classical.choose (proof world compatible)
   refine ⟨witness, ?_, ?_⟩
   · intro world compatible
@@ -284,9 +278,10 @@ public theorem inspect_reuses_existential_witness
     {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
     {context : Context World} {sem : Semantics World L base context}
     {program : Program L} {KnowledgeRoot : Type x}
-    {knowledge : ContextEvidence World KnowledgeRoot} {rootSort : Ty}
+    {knowledge : ContextEvidence sem KnowledgeRoot} {rootSort : Ty}
     {expression : Term L rootSort} (plan : InspectionPlan sem program knowledge expression)
-    (complete : plan.Complete) (witness : WitnessContribution sem knowledge)
+    {requested : List (Observation L)} (complete : plan.Complete requested)
+    (witness : WitnessContribution sem)
     (witnessPresent : witness ∈ plan.witnesses)
     (firstSymbol secondSymbol : base.Relation)
     (firstArgs : Arguments (Term L) (base.columns firstSymbol))
@@ -294,8 +289,8 @@ public theorem inspect_reuses_existential_witness
     (firstPosition secondPosition : Nat)
     (firstOccurs : firstArgs.At firstPosition witness.term)
     (secondOccurs : secondArgs.At secondPosition witness.term)
-    (firstKnown : (Proposition.relation firstSymbol firstArgs).fact sem ∈ knowledge.facts)
-    (secondKnown : (Proposition.relation secondSymbol secondArgs).fact sem ∈ knowledge.facts) :
+    (firstKnown : (Proposition.relation firstSymbol firstArgs) ∈ knowledge.facts)
+    (secondKnown : (Proposition.relation secondSymbol secondArgs) ∈ knowledge.facts) :
     let atom := TypedAtom.mk witness.sort (sem.denote witness.term)
     ∃ first second,
       first ∈ plan.tuples ∧ second ∈ plan.tuples ∧
@@ -304,18 +299,12 @@ public theorem inspect_reuses_existential_witness
       atom ∈ first.tuple.atoms ∧ atom ∈ second.tuple.atoms ∧
       atom ∈ (inspect sem program knowledge expression plan).atoms := by
   dsimp only
-  obtain ⟨first, firstPresent, _, firstTuple⟩ := complete.tuples
-    (.relation firstSymbol firstArgs) (sem.relationTuple firstSymbol firstArgs) firstKnown rfl
-  obtain ⟨second, secondPresent, _, secondTuple⟩ := complete.tuples
-    (.relation secondSymbol secondArgs) (sem.relationTuple secondSymbol secondArgs) secondKnown rfl
-  have firstUses : TypedAtom.mk witness.sort (sem.denote witness.term) ∈ first.tuple.atoms := by
-    rw [firstTuple]
-    exact sem.relationTuple_contains_term firstOccurs
-  have secondUses : TypedAtom.mk witness.sort (sem.denote witness.term) ∈ second.tuple.atoms := by
-    rw [secondTuple]
-    exact sem.relationTuple_contains_term secondOccurs
-  refine ⟨first, second, firstPresent, secondPresent, firstTuple, secondTuple,
-    firstUses, secondUses, ?_⟩
+  let first : KnowledgeContribution sem knowledge :=
+    ⟨_, sem.relationTuple firstSymbol firstArgs, firstKnown, rfl⟩
+  let second : KnowledgeContribution sem knowledge :=
+    ⟨_, sem.relationTuple secondSymbol secondArgs, secondKnown, rfl⟩
+  refine ⟨first, second, complete.tuples first, complete.tuples second, rfl, rfl,
+    sem.relationTuple_contains_term firstOccurs, sem.relationTuple_contains_term secondOccurs, ?_⟩
   have retained := inspect_contains_witness plan witness witnessPresent
   exact retained.atoms _ (by rfl)
 
@@ -324,13 +313,13 @@ section
 variable {World : Type w} {Ty : Type u} {L : Language.{u, v} Ty} {base : Signature Ty}
   {context : Context World} {sem : Semantics World L base context}
   {program : Program L} {KnowledgeRoot : Type x}
-  {knowledge : ContextEvidence World KnowledgeRoot} {sort : Ty}
+  {knowledge : ContextEvidence sem KnowledgeRoot} {sort : Ty}
   {expression representation value : Term L sort}
 
 /-- Every reported tuple holds in every world satisfying the hypotheses, even for a partial plan. -/
 public theorem reported_tuple_holds_in_context
     (plan : InspectionPlan sem program knowledge expression)
-    (factsFollowFromContext : knowledge.Sound context)
+    (factsFollowFromContext : knowledge.Sound)
     (rulesPreserveMeaning : sem.Implements program)
     (tuple : Tuple (base.withFields L) (Atom context sem.model))
     (reported : tuple ∈ (inspect sem program knowledge expression plan).tuples)
@@ -341,7 +330,7 @@ public theorem reported_tuple_holds_in_context
 public theorem inspect_contains_recorded_structure
     (plan : InspectionPlan sem program knowledge expression)
     (exposure : ExposureContribution sem program knowledge expression)
-    (recorded : exposure ∈ plan.exposures) (factsFollowFromContext : knowledge.Sound context)
+    (recorded : exposure ∈ plan.exposures) (factsFollowFromContext : knowledge.Sound)
     (rulesPreserveMeaning : sem.Implements program) :
     (sem.relationalize exposure.value).ContainedIn
       (inspect sem program knowledge expression plan).erase := by
@@ -358,9 +347,9 @@ public theorem evaluation_trace_is_relationalization (implements : sem.Implement
 
 /-- If checked knowledge contains `e = representation` and that representation evaluates to `v`,
 the proof-origin structural trace is ordinary relationalization of the normalized `v`. -/
-public theorem proof_trace_is_relationalization (knowledgeSound : knowledge.Sound context)
+public theorem proof_trace_is_relationalization (knowledgeSound : knowledge.Sound)
     (implements : sem.Implements program)
-    (known : equalityFact (sem.denote expression) (sem.denote representation) ∈ knowledge.facts)
+    (known : Proposition.equation expression representation ∈ knowledge.facts)
     (normalizes : Eval program representation value) :
     (sem.structuralTrace .proof (sem.denote expression) value).erase =
       sem.relationalize value :=
@@ -373,9 +362,9 @@ after erasing provenance. This compares the results after the shared normalizati
 than assuming both sources initially supplied the same representation.
 -/
 public theorem normalized_proof_trace_agrees_with_evaluation
-    (knowledgeSound : knowledge.Sound context) (implements : sem.Implements program)
+    (knowledgeSound : knowledge.Sound) (implements : sem.Implements program)
     (evaluates : Eval program expression value)
-    (known : equalityFact (sem.denote expression) (sem.denote representation) ∈ knowledge.facts)
+    (known : Proposition.equation expression representation ∈ knowledge.facts)
     (normalizes : Eval program representation value) :
     (sem.structuralTrace .proof (sem.denote expression) value).erase =
       (sem.structuralTrace .evaluation (sem.denote expression) value).erase := by
@@ -386,9 +375,9 @@ public theorem normalized_proof_trace_agrees_with_evaluation
 Canonical semantic atoms make the witness the identity map, a result stronger than arbitrary ID
 renaming in the renderer. -/
 public theorem normalized_proof_trace_isomorphic_to_evaluation
-    (knowledgeSound : knowledge.Sound context) (implements : sem.Implements program)
+    (knowledgeSound : knowledge.Sound) (implements : sem.Implements program)
     (evaluates : Eval program expression value)
-    (known : equalityFact (sem.denote expression) (sem.denote representation) ∈ knowledge.facts)
+    (known : Proposition.equation expression representation ∈ knowledge.facts)
     (normalizes : Eval program representation value) :
     Instance.TypedIsomorphic
       (sem.structuralTrace .proof (sem.denote expression) value).erase
@@ -399,34 +388,40 @@ public theorem normalized_proof_trace_isomorphic_to_evaluation
 
 /-- Completeness of the plan makes canonical inspection retain every applicable exposure. -/
 public theorem inspect_contains_every_exposure
-    (plan : InspectionPlan sem program knowledge expression) (complete : plan.Complete)
+    (plan : InspectionPlan sem program knowledge expression)
+    {requested : List (Observation L)} (complete : plan.Complete requested)
     {source : Exposure} (exposes : Exposes sem program knowledge expression value source) :
     (sem.structuralTrace source (sem.denote expression) value).ContainedIn
-      (inspect sem program knowledge expression plan) := by
-  obtain ⟨contribution, present, valueEq, sourceEq⟩ := complete.exposures exposes
-  cases valueEq
-  cases sourceEq
-  exact inspect_contains_exposure plan contribution present
+      (inspect sem program knowledge expression plan) :=
+  inspect_contains_exposure plan ⟨_, _, exposes⟩ (complete.exposures _)
+
+/-- When an application we requested evaluates, its graph point occurs in the inspection. -/
+public theorem inspect_contains_every_observation
+    (plan : InspectionPlan sem program knowledge expression)
+    {requested : List (Observation L)} (complete : plan.Complete requested)
+    (r : Observation L) (asked : r ∈ requested) {value}
+    (ev : Eval program (.op r.operation r.arguments) value) :
+    (Trace.ofTuple .computation (sem.graphTuple r.operation r.arguments value)).ContainedIn
+      (inspect sem program knowledge expression plan) :=
+  inspect_contains_computation plan ⟨r, value, ev⟩ (complete.observations _ asked)
 
 /-- Completeness of the plan likewise retains every checked relational tuple. -/
 public theorem inspect_contains_every_decoded_tuple
-    (plan : InspectionPlan sem program knowledge expression) (complete : plan.Complete)
+    (plan : InspectionPlan sem program knowledge expression)
+    {requested : List (Observation L)} (complete : plan.Complete requested)
     (proposition : Proposition L base)
     (tuple : Tuple (base.withFields L) (Atom context sem.model))
-    (known : proposition.fact sem ∈ knowledge.facts) (decoded : sem.Decodes proposition tuple) :
+    (known : proposition ∈ knowledge.facts) (decoded : sem.Decodes proposition tuple) :
     (Trace.ofTuple .knowledge tuple).ContainedIn
-      (inspect sem program knowledge expression plan) := by
-  obtain ⟨contribution, present, propositionEq, tupleEq⟩ :=
-    complete.tuples proposition tuple known decoded
-  cases propositionEq
-  cases tupleEq
-  exact inspect_contains_knowledge plan contribution present
+      (inspect sem program knowledge expression plan) :=
+  inspect_contains_knowledge plan ⟨_, _, known, decoded⟩ (complete.tuples _)
 
 /-- The canonical result, unlike one arbitrary derivation of the permissive `Inspection` judgment,
 is sound and conservatively extends ordinary relationalization whenever evaluation succeeds. -/
 public theorem canonical_inspection_sound_and_contains_evaluation
-    (plan : InspectionPlan sem program knowledge expression) (complete : plan.Complete)
-    (knowledgeSound : knowledge.Sound context) (implements : sem.Implements program)
+    (plan : InspectionPlan sem program knowledge expression)
+    {requested : List (Observation L)} (complete : plan.Complete requested)
+    (knowledgeSound : knowledge.Sound) (implements : sem.Implements program)
     (evaluates : Eval program expression value) :
     let result := inspect sem program knowledge expression plan
     result.Sound ∧ Instance.ContainedIn (sem.relationalize value) result.erase := by

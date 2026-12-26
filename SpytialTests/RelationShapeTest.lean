@@ -258,8 +258,9 @@ public def naLitVal : NALit := { accept := {Q.q0, Q.q2} }
     "NA|mk\nQ|q0\nQ|q2\nNA_mk[NA]:0\nQ_q0[Q]:1\nQ_q2[Q]:2\naccept[NA,Q]:0,1;0,2"
 
 #eval show MetaM Unit from do
+  -- The column and its atom both carry the unfolded function type.
   assertCanon "prop.set.literal" (← relationalize (mkConst ``naLitVal))
-    "NALit|mk\nQ → Prop|insert\nNALit_mk[NALit]:0\naccept[NALit,Set Q]:0,1"
+    "NALit|mk\nQ → Prop|insert\nNALit_mk[NALit]:0\naccept[NALit,Q → Prop]:0,1"
 
 /-! ## An empty domain registers the relation -/
 

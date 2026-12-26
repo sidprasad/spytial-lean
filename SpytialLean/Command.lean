@@ -13,6 +13,7 @@ public meta import SpytialLean.Relationalizer
 public meta import SpytialLean.Reify
 public meta import SpytialLean.CounterfactualContext
 public meta import SpytialLean.InContext
+public meta import SpytialLean.CertifyInspection
 public meta import SpytialLean.LeanSelector
 public meta import SpytialLean.LocalSpec
 public meta import SpytialLean.Widget
@@ -111,18 +112,18 @@ private meta def resolveObservations (stx : Syntax) : TermElabM Observations :=
     keeping the provenance raw Lean selectors resolve against. -/
 private meta def elabRelationalized (t : Syntax) (cfg : WalkConfig := {})
     (observerSyntaxes : Array Syntax := #[]) :
-    TermElabM (Expr × Observations × RootedJsonDataInstance × Provenance × SelectorEvidence) := do
+    TermElabM (Observations × LeanSelCtx) := do
   let e ← elabTermInstantiated t
   let observations ← resolveObservationTerms observerSyntaxes
-  if observations.predicates.isEmpty then
-    let (datum, prov, evidence) ← Reify.relationalizeWithEvidence e cfg observations.functions
-    return (e, observations, datum, prov, evidence)
-  let (datum, prov, evidence) ← relationalizeRootedWithEvidence e cfg observations.functions
-  let (data, evidence) ← observePredicates ⟨e, datum.data, prov, evidence, datum.root⟩
-    observations.predicates
-  let datum := { datum with data }
-  Reify.certifyReificationIfRequested e datum
-  return (e, observations, datum, prov, evidence)
+  let result ← if observations.predicates.isEmpty then
+    Reify.inspectValue e cfg observations.functions
+  else do
+    let walk ← inspectExpr e cfg observations.functions
+    let result ← observePredicates walk e observations.predicates
+    Reify.certifyReificationIfRequested e result.output.project
+    pure result
+  let rooted ← result.projectForDisplay e
+  return (observations, ⟨e, rooted.data, result.prov, result.evidence, rooted.root⟩)
 
 private meta def elabOpsWithDefault (type : Expr) (ops : Array (TSyntax `spytial_op))
     (scope? : Option SelScope := none) : TermElabM SpytialSpec := do
@@ -170,15 +171,17 @@ private meta def elabSpytialPayload (t : Syntax) (ops? : Option (Array (TSyntax 
   -- scope needs `SpytialEnum` — so wrapping only the walk would leave the spec
   -- half persisting its own. Both results are plain data.
   withoutModifyingEnv do
-    let (e, observations, rooted, prov, evidence) ← elabRelationalized t cfg observerSyntaxes
-    let di := rooted.data
+    let (observations, ctx) ← elabRelationalized t cfg observerSyntaxes
+    let e := ctx.datum
+    let di := ctx.di
     let spec? ← match ops? with
       | some ops => do
         let scope ← scopeForObservations (← scopeForExpr e) observations.functions
         let scope := if observerSyntaxes.isEmpty then scope else scopeWithObservedData scope di
         some <$> elabUseSiteOps e ops (some scope)
       | none => lookupTypeSpec e
-    let spec? ← spec?.mapM fun s => liftM (resolveLeanSelectors e di prov s evidence rooted.root)
+    let spec? ← spec?.mapM fun s =>
+      liftM (resolveLeanSelectors e di ctx.prov s ctx.evidence ctx.root?)
     return (di, ← spec?.mapM fun s => Lean.ofExcept (SpytialSpec.render s))
 
 private meta def spytialProps (di : JsonDataInstance) (cndSpec? : Option String) : Json :=
@@ -333,9 +336,9 @@ syntax (name := spytialDatumDebug) "#spytial.datum " term
 
 @[command_elab spytialDatumDebug]
 meta def elabSpytialDatumDebug : CommandElab := fun stx => do
-  let (_, _, di, _, _) ← liftTermElabM do
+  let (_, ctx) ← liftTermElabM do
     elabRelationalized stx[1] {} (optionalTerms stx[2])
-  logInfo m!"{(toJson di.data).pretty}"
+  logInfo m!"{(toJson ctx.di).pretty}"
 
 /-- `#spytial.proof <term>` draws a proof term without filtering Prop-typed fields. -/
 syntax (name := spytialProofCmd) "#spytial.proof " term (" with " "[" spytial_op,*,? "]")? : command
@@ -357,8 +360,8 @@ syntax (name := spytialProofDatumDebug) "#spytial.proof.datum " term : command
 @[command_elab spytialProofDatumDebug]
 meta def elabSpytialProofDatumDebug : CommandElab := fun
   | `(#spytial.proof.datum $t:term) => do
-    let (_, _, di, _, _) ← liftTermElabM <| elabRelationalized t { filterProofs := false }
-    logInfo m!"{(toJson di.data).pretty}"
+    let (_, ctx) ← liftTermElabM <| elabRelationalized t { filterProofs := false }
+    logInfo m!"{(toJson ctx.di).pretty}"
   | stx => throwError "Unexpected syntax {stx}."
 
 declare_syntax_cat spytialEvidenceClause
@@ -407,18 +410,19 @@ private meta def preparedContextProps? (subject : Expr) (prepared : InspectionCo
     TermElabM (Option InspectionPayload × ContextViewStatus) := do
   let (status, view?) ← inspectPreparedContext subject prepared walkConfig config observations predicates
   let some view := view? | return (none, status)
+  let rooted ← view.projectForDisplay subject
   let spec? ← match ops? with
     | some ops => do
       let scope ← scopeForContext view.context (← scopeForExpr subject) observations
       let scope := if observations.isEmpty && predicates.isEmpty then scope
-        else scopeWithObservedData scope view.data
+        else scopeWithObservedData scope rooted.data
       some <$> elabUseSiteOps subject ops (some scope)
     | none => lookupTypeSpec subject
   -- Both selector styles range over this datum. Lean predicates retain the
   -- represented terms and checked evidence instead of reading display labels.
   let spec? ← spec?.mapM fun s =>
-    liftM (resolveLeanSelectors view.datum view.data view.prov s view.evidence view.inspection.root)
-  let props := spytialProps view.data
+    liftM (resolveLeanSelectors view.datum rooted.data view.prov s view.evidence rooted.root)
+  let props := spytialProps rooted.data
     (← spec?.mapM fun s => Lean.ofExcept (SpytialSpec.render s))
   -- Only exact Lean free-variable identities establish cross-view correspondence.
   -- Atom IDs and pretty names are local to one walk and cannot establish it.
@@ -625,7 +629,8 @@ meta def elabSpytialDatumTactic : Tactic := fun stx => withMainContext do
   if status.inconsistent then
     logWarning "spytial: inconsistent context; no datum produced"
   else if let some view := view? then
-    logInfo m!"{(toJson view.data).pretty}"
+    let rooted ← view.projectForDisplay subject
+    logInfo m!"{(toJson rooted.data).pretty}"
     if status.truncated then
       logWarning "spytial: context preparation reached a limit; the datum may be incomplete"
 

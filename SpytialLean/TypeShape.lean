@@ -24,10 +24,13 @@ public meta def typeHead? (ty : Expr) : MetaM (Option Name) := do
   | .const n _ => return some n
   | _          => return none
 
+/-- Use the same type for a column and its atom even when a type abbreviation
+unfolds to a function type with no constant at the head. -/
 public meta def sigOfType (ty : Expr) : MetaM String := do
-  match ← typeHead? ty with
-  | some n => return shortName n
-  | none   => ppLabel ty
+  let ty ← Meta.whnf ty
+  match ty.getAppFn with
+  | .const n _ => return shortName n
+  | _ => ppLabel ty
 
 public meta def ctorDataBinderNames (ci : ConstructorVal) : Array Name := Id.run do
   let mut binderNames : Array Name := #[]

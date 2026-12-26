@@ -1,6 +1,6 @@
 module
 
-meta import SpytialLean.InContext
+meta import SpytialLean.CertifyInspection
 meta import SpytialTests.WalkCanon
 
 open SpytialLean Lean Meta
@@ -17,6 +17,8 @@ private meta def viewOf (label : String) (root : Expr) (config : InspectionConfi
   let (status, view?) ← inspectInContext root {} config observations
   if status.inconsistent then throwError "{label}: unexpectedly inconsistent"
   let some view := view? | throwError "{label}: no context view"
+  discard <| view.certify root
+  discard <| view.certifyCoverage
   return view
 
 /-! ## Positive and connected facts -/

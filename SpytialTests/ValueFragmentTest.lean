@@ -104,6 +104,23 @@ private def listNat := FirstOrder.schema (α := List Nat)
 #guard !accepts (.data "Bad" [("Bad.mk", [("x", some .nat), ("x", some .nat)])])
   (.ctor "Bad.mk" [.nat 1, .nat 2])
 
+-- Two field names can lead to the same child. Repeating one name in the schema would
+-- silently read the first component twice, even when the second component differs.
+private def pair := FirstOrder.schema (α := Nat × Nat)
+private def repeated : Ty := .data "Prod" [("Prod.mk", [("fst", some .nat), ("fst", some .nat)])]
+private def shared := Structural.relationalizeCandidate (7, 7)
+
+#guard shared.data.atoms.size == 2
+#guard (ValueFragment.reify pair shared).isOk
+#guard !(ValueFragment.reify repeated shared).isOk
+#guard !(ValueFragment.reify repeated (Structural.relationalizeCandidate (7, 8))).isOk
+#guard !(ValueFragment.reify (.data "List"
+  [("List.cons", [("head", some repeated), ("tail", none)]), ("List.nil", [])])
+    (Structural.relationalizeCandidate [(7, 8)])).isOk
+
+example {v : Value} (h : ValueFragment.reify pair shared = .ok v) : HasType v pair :=
+  hasType_iff_reifiable.mpr ⟨shared, h⟩
+
 -- Structures with a proof field have separate reification rules.
 example : True := by
   fail_if_success have : FirstOrder (Fin 4) := inferInstance
@@ -112,7 +129,8 @@ end
 
 #eval show Lean.MetaM Unit from do
   for name in #[``ValueFragment.accepts_iff, ``ValueFragment.reconstruction,
-      ``ValueFragment.Typing.read_iff,
+      ``ValueFragment.Typing.read_iff, ``ValueFragment.readAt_iff,
+      ``ValueFragment.reify_iff, ``ValueFragment.hasType_iff_reifiable,
       ``ValueFragment.HasType.reconstructible, ``FirstOrder.reconstruction] do
     let axioms ← Lean.collectAxioms name
     unless axioms.all (#[``propext, ``Classical.choice, ``Quot.sound].contains ·) do

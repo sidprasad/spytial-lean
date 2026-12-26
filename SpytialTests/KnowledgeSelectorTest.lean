@@ -15,6 +15,8 @@ set_option linter.unusedVariables false
 private meta def viewOf (root : Expr) : MetaM ContextView := do
   let (_, some view) ← inspectInContext root {} { simplify := true }
     | throwError "expected a consistent context view"
+  discard <| view.certify root
+  discard <| view.certifyCoverage
   return view
 
 private meta def assertSelection (view : ContextView) (predicate : Expr)
@@ -218,13 +220,14 @@ example (edge : Nat → Nat → Prop) (x y : Nat) (h : edge x y) : True := by
   withLocalDeclD `h (mkApp P x) fun _ => do
     let view ← viewOf x
     let hole ← mkFreshExprMVar α
-    let data := { view.data with atoms := view.data.atoms ++ #[
-      { id := "otherType", type := "α", label := "y" },
-      { id := "unbacked", type := "α", label := "unbacked" },
-      { id := "hole", type := "α", label := "hole" }] }
+    let atoms := view.output.atoms ++ [
+      (⟨"otherType", "α", "y"⟩, some ⟨y, #[]⟩),
+      (⟨"unbacked", "α", "unbacked"⟩, none),
+      (⟨"hole", "α", "hole"⟩, some ⟨hole, #[]⟩)]
     let terms := view.evidence.terms ++ #[(y, "otherType"), (hole, "hole")]
     let constant ← withLocalDeclD `n α fun n => mkLambdaFVars #[n] (mkApp P x)
-    assertSelection { view with data, evidence := { view.evidence with terms } } constant #[#["x"]]
+    let testView := { view with output.atoms := atoms, evidence.terms := terms }
+    assertSelection testView constant #[#["x"]]
     if ← hole.mvarId!.isAssigned then throwError "selector assigned a user's hole"
 
 -- Bound symbolic enumeration before checking any tuple.
@@ -330,10 +333,10 @@ example (t : KnowledgeTree) (k : Nat) (h : t.height = k) : True := by
   withLocalDeclD `hx (mkApp P x) fun hx => do
   withLocalDeclD `hy (mkApp P y) fun hy => do
     let view ← viewOf x
-    let data := { view.data with atoms := view.data.atoms.filter (·.id == view.inspection.root) }
+    let atoms := view.output.atoms.filter (·.1.id == view.inspection.root)
     let evidence := { view.evidence with
       terms := view.evidence.terms.push (y, "not-in-datum"), proofs := #[hx, hy] }
-    assertSelection { view with data, evidence } P #[#["x"]]
+    assertSelection { view with output.atoms := atoms, evidence } P #[#["x"]]
 
 -- A single predicate combines compiled matches on closed values with
 -- proof-backed matches on symbolic values, in the datum's atom order.

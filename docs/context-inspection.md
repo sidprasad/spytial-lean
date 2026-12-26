@@ -14,24 +14,36 @@ can still appear. If both `fyi [ih]` and `nvm [ih]` name the same declaration,
 the exclusion wins in either order. `spytial.datum x nvm [ih]` prints the
 corresponding diagram data.
 
-Spytial prepares the context using Aesop normalization with Lean simplification,
-structural eliminators, and selected forward rules. It checks the resulting proof
-terms before selecting the relevant subset. See [evidence and context preparation](evidence.md).
-Spytial starts from the selected root and the symbolic values represented by
-its expression walk, including children exposed by known equalities. Local
-`let` names are expanded for matching; global observers such as `height` stay
-folded.
+Spytial [prepares the context](evidence.md) and checks the proofs it found.
+For a value it then starts from the term you asked about and the symbolic
+parts it encountered while drawing that term. If a fact mentions one of
+these terms, we can use the fact. We can then look for facts about any
+other terms it mentions, in any argument position.
 
-A fact is retained when a data occurrence in it matches one of these anchors.
-Its symbolic data occurrences then become anchors for further facts. This
-repeats to a fixed point over the finite set of extracted facts. Selection
-preserves the original certified propositions and proofs; it does not perform
-additional proof search.
+When an equality gives us the value of a field we keep track of the variable
+that supplied it. We can compute with the value and still attach a predicate
+about the variable to that field's atom. We expand local `let` names and
+look at terms both before and after substituting known values. Global
+observers such as `height` stay folded.
 
-Types, proof terms, typeclass instances, and shared function heads are not
-connections between facts. Nor are incidental closed scalars: mentioning `1`
-in a height comparison must not pull in every other fact about `1`. A closed
-value explicitly selected as the root is still an anchor.
+Types, proof terms, typeclass instances and shared function names don't
+connect facts. A closed term only counts if it matches the root. In
+particular, sharing a numeral with a field doesn't suffice. We also
+exclude facts that would introduce an alternate recursive value, as
+described below.
+
+[What does Lean check here?](../metatheory/SpytialLeanInspectionSemantics/Relevance.lean)
+Given the starting terms, the terms in each fact and which facts we allow,
+the traversal keeps exactly the facts connected this way. Each pass that
+finds any facts leaves fewer to consider. It needs no further search budget.
+Spytial supplies those inputs. The proof doesn't tell us that Spytial
+recognized every occurrence of a term.
+
+[Does every retained fact get an edge?](../metatheory/README.md#does-every-fact-we-keep-get-an-edge)
+A fact supplies a row directly if we can [read it as a relation](../SpytialLean/InContext.lean)
+and we haven't used it to give a variable its value. An inspection of a proof
+keeps the prepared consequences of that proof without tracing connections
+to a value.
 
 This makes both spellings of an inspection retain the same context:
 

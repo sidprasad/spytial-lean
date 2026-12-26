@@ -48,9 +48,9 @@ branch as an unconditional tuple.
    focused `simp`/`omega` queries; predicate observations use retained evidence
    and bounded constructor search. Successful answers carry checked proofs.
 
-Steps 1–4 are an adapter around existing Lean operations and Aesop. The matcher,
-rule indexing, and forward application are Aesop's. Selection, observation
-questions, relation decoding, and visualization belong to Spytial.
+Aesop indexes, matches and applies the forward rules. Spytial chooses the
+premises, checks the proofs in the original scope and decides which facts
+to draw.
 
 `InspectionContext` stores the inspected term, original scope and local instances,
 proof terms, witness terms, and operational status. The scope interprets terms;
@@ -61,13 +61,27 @@ must be admitted evidence. Explicitly excluded instances are unavailable to sear
 The record is an internal integration object, not an unforgeable theorem type.
 The checking boundary is `checkInspectionProof`.
 
+## Checking the emitted datum
+
+Enable `set_option spytial.certifyInspection true` to ask Lean to check
+[soundness and coverage](../metatheory/README.md) before display. The
+default is off so that we can also inspect unfinished terms and custom
+drawings. A custom relationalizer can supply Lean meanings with
+`WalkState.bindAtom` and `WalkState.emitTuple`.
+
+For the result of `inspectExpr`, `Reify.inspectValue` or an inspection in
+context, [`result.certify subject`](../SpytialLean/CertifyInspection.lean)
+proves [`Certified`](../SpytialLean/InspectionCertificate.lean) for the
+root and rows. `result.certifyCoverage` proves
+[`Covers`](../SpytialLean/InspectionCertificate.lean) for the inputs to the
+same walk. Run both in the original context. Neither reruns the walk.
+
 ## Bounds and state
 
 Preparation uses Aesop's default normalization budget (currently 100 successful
 steps), caps both input premises and retained display propositions at 128, and has
 one heartbeat budget for the normalization call.
 A step can apply a forward rule to multiple matches or simplify hypotheses.
-These steps replace the former adapter batches; they are not proof depth.
 Definitionally equal conclusions are omitted, including choice bodies whose
 proof arguments differ. When an existential already has a represented named
 witness, additional anonymous choice occurrences are omitted; no equality
@@ -77,7 +91,7 @@ existential. Excluded premises and unselected ambient proofs cannot justify reus
 
 A passive checkpoint in Aesop's step sequence records the current context and
 Lean state. One extra step detects pending work at the limit; if it succeeds,
-the adapter restores the last allowed checkpoint and reports truncation. A
+Spytial restores the last allowed checkpoint and reports truncation. A
 quiescent last step is not called truncated. Heartbeat exhaustion also restores
 the last checkpoint, and admission beyond the proposition cap reports
 truncation. The checkpoint neither chooses nor applies rules. None of these
@@ -140,17 +154,15 @@ reification retain their existing proof obligations where applicable.
 - `SpytialLean/LeanSelector.lean` and `PredicateObservation.lean`: evidence lookup,
   simplification, and predicate observations over represented terms.
 
-A search budget can leave true facts undiscovered. In the inspection model, every
-reported tuple holds under every assignment satisfying the local hypotheses, provided
-the retained facts follow from those hypotheses and the evaluation rules preserve
-meaning. Regression tests cover the adapter's proof export, witness sharing, exclusion,
-and search bounds. [Inspection soundness and value reification](../metatheory/SpytialLeanInspectionSemantics.lean)
+A search budget can leave true facts undiscovered. The
+[soundness theorem](../metatheory/SpytialLeanInspectionSemantics/Correctness.lean)
+still applies. It assumes the facts we kept follow from the hypotheses
+and evaluation preserves meaning. Then every reported row holds in every
+assignment satisfying the hypotheses.
 
-## Why the adapter remains
+## What does Spytial do with Lean and Aesop?
 
-Each remaining responsibility serves an inspection operation:
-
-| Spytial requirement | Adapter responsibility | Delegated operation |
+| What we want to do | What Spytial does | What Lean or Aesop provides |
 | --- | --- | --- |
 | `fyi`, `nvm`, and inspecting one proof | Admit only the permitted premises and preserve their original scope | Lean local contexts and assertions |
 | Shared, labelled unknowns and structural refinements | Expose conjunctions and existential bodies; reuse a named witness whose body is already represented | Lean eliminators, `Classical.choose`, and `simp` |
@@ -160,11 +172,8 @@ Each remaining responsibility serves an inspection operation:
 | No ordinary diagram from contradictory premises | Ask for a proof of `False` using only admitted premises | Lean `contradiction` |
 | A symbolic observation blocked on an ordering | Form the specific proposition needed by that observation | Existing selector simplification and Lean `omega` |
 
-There is no Spytial inference loop, disjunction scheduler, contradiction matcher, or witness
-inhabitation calculus. Vacuous binders introduce no display atoms or synthetic
-`Nonempty` facts. The adapter does not reconstruct an existential certificate or
-maintain a general-purpose logical snapshot. Its result is the finite input to
-one inspection, not a promise to retain every kind of consequence of the context.
+We keep the proofs and witness terms needed for this inspection. A vacuous
+binder introduces no display atom or synthetic `Nonempty` fact.
 
 ## Why normalization rather than just `saturate`?
 
@@ -180,14 +189,13 @@ Q w → R w → S
 Ordinary `saturate` does not run `simp` between applications. For example,
 `P → ¬¬Q` followed by `Q → S` needs the intermediate double negation simplified.
 Spytial uses Aesop's existing normalization driver, which handles that
-alternation too. Direct adapter tests exercise both examples without calling
-Spytial's structural preparation, and check nested dependent choices in the
-original scope. The structural traversal runs after automation and serves
-presentation: selecting leaf propositions and retaining shared witness labels.
+alternation too. Tests of context preparation exercise both cases directly and
+check nested dependent choices in the original scope. After automation
+Spytial selects the propositions to draw and keeps shared witness labels.
 
 The integration uses the normalization API in the pinned Aesop dependency,
 including its stateful forward engine. It is an internal API, so dependency
-upgrades must run the adapter and downstream smoke tests.
+upgrades must run the context preparation and downstream smoke tests.
 
 ## Relation to lemma synthesis
 

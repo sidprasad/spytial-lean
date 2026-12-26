@@ -73,22 +73,37 @@ end StructuralEncoding.Node
 
 namespace Structural
 
+open StructuralEncoding StructuralExposure
+
 variable {α : Type u} {β : Type v}
   [SpytialReify α] [StructuralReification α] [ValueIdentity α] [StructuralExposure α]
   [SpytialReify β] [StructuralReification β] [ValueIdentity β] [StructuralExposure β]
+
+/-- Following the path in any representation suffices, independently of how it was built. -/
+public theorem reify_fieldPath_of_represents {datum : RootedJsonDataInstance}
+    {node : RelationalizerCore.Node IdentityKey IdentityKey} {path : List String} {part : β}
+    (represented : Node.representsAt datum.data datum.root (datum.data.atoms.size + 1) node = true)
+    (atPath : Node.fieldAt? node path = some (nodeOf part)) :
+    reifyFieldPath datum path = .ok part := by
+  obtain ⟨id, reached, subvalue⟩ := Node.followFields_represents atPath represented
+  unfold reifyFieldPath
+  rw [reached]
+  exact StructuralReification.decodeAt_complete (representsAt_of_node subvalue)
+
+/-- Keeping occurrences separate removes the sharing premise, also for nested paths. -/
+public theorem reify_fieldPath_asWritten (value : α) {path : List String} {part : β}
+    (atPath : Node.fieldAt? (nodeOf value) path = some (nodeOf part)) :
+    reifyFieldPath (relationalizeAsWritten value) path = .ok part :=
+  reify_fieldPath_of_represents (walk_asWritten_represents _ (nodeOf_wellFormed value)) atPath
 
 /-- If a path selects a typed subvalue in the source, reifying that path in the enclosing
 lossless build returns the subvalue. This includes the empty path and paths to shared atoms. -/
 public theorem reify_fieldPath [LosslessIdentity α] (value : α) {path : List String} {part : β}
     (atPath : StructuralEncoding.Node.fieldAt? (StructuralExposure.nodeOf value) path =
       some (StructuralExposure.nodeOf part)) :
-    reifyFieldPath (relationalizeCandidate value) path = .ok part := by
-  have represented := StructuralEncoding.walk_coherent_represents _
-    (StructuralExposure.nodeOf_wellFormed value) (LosslessIdentity.coherent value)
-  obtain ⟨id, reached, subvalue⟩ := StructuralEncoding.Node.followFields_represents atPath represented
-  unfold reifyFieldPath relationalizeCandidate
-  rw [reached]
-  exact StructuralReification.decodeAt_complete (StructuralExposure.representsAt_of_node subvalue)
+    reifyFieldPath (relationalizeCandidate value) path = .ok part :=
+  reify_fieldPath_of_represents
+    (walk_coherent_represents _ (nodeOf_wellFormed value) (LosslessIdentity.coherent value)) atPath
 
 /-- Distinct values of the same losslessly exposed type have distinct rooted encodings. -/
 public theorem relationalizeCandidate_injective [LosslessIdentity α] :

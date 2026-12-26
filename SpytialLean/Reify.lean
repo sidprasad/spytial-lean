@@ -14,31 +14,28 @@ namespace SpytialLean.Reify
 open Lean Elab Meta Term
 
 /-!
-# Adapter for the existing relationalizer
+# Can we read back the value we inspected?
 
-The pure `SpytialReify` class is a decoder only. Ordinary closed values with an available
-`LosslessIdentity` certificate can now use the proved typed exposure and shared engine directly at
-the `#spytial` and `relationalize%` boundaries. `ClosedValue` attaches provenance and selector
-aliases by reading that datum, without building another graph. Other cases retain the existing
-expression adapter; contextual tactics are unchanged. Both routes return the same ordinary
-`JsonDataInstance` format paired with an explicit root atom ID.
+`SpytialReify` decodes a rooted datum. It gets no access to the terms that produced
+the diagram. For closed values with a compatible `LosslessIdentity` instance,
+`#spytial` and `relationalize%` can use the structural walk whose round trip we proved.
+Other terms use the expression walk. Both keep the Lean meanings used to check the rows.
+The decoder only sees the projected data and the root.
 
-`MetaM` belongs only at this adapter boundary: quoting a host value, reducing an elaborated
-expression, and discovering its instances require Lean's environment. Decoding the resulting
-`RootedJsonDataInstance` with `reify` is pure and typed.
+Quoting a value, reducing a Lean expression and finding its instances need Lean's
+environment. Decoding the resulting `RootedJsonDataInstance` is pure and typed.
 
-`set_option spytial.certifyReification true` enables kernel-checked reconstruction at the
-`#spytial` command and `relationalize%` boundaries. The exact datum already produced by the walk is
-checked, without rerunning relationalization or changing its identity policy. This is an opt-in
-per-invocation guarantee; it is not a universal proof of the expression adapter. The contextual
-`spytial` tactic remains unchanged and is not certified by this option.
+`set_option spytial.certifyReification true` asks Lean to check that decoding this
+particular output of `#spytial` or `relationalize%` recovers the original closed value.
+It leaves the identity policy alone. Checking the rows of an inspection, including
+one inside a proof, is a separate question handled by `spytial.certifyInspection`.
 -/
 
 /-- Quote a fully instantiated host value and use Spytial's closed-value production route.
 
 The `ToExpr` instance performs only the host-to-expression boundary. In particular, the returned
 datum contains no copy of `value` for the decoder to retrieve. Compatible certified values use the
-proved typed pipeline; otherwise the expression adapter retains its existing semantics. -/
+proved typed pipeline; other values use the expression walk. -/
 public meta def relationalizeValue {α : Type u} [ToExpr α]
     (value : α) (config : WalkConfig := {}) : MetaM RootedJsonDataInstance := do
   let expression := toExpr value
@@ -76,9 +73,8 @@ public meta instance : ToExpr RootedJsonDataInstance where
 `StructurallyRepresents datum value` and applying completeness of reification. Checking the
 structural relation avoids imposing an irrelevant ordering on the datum's relation array.
 
-This certifies a successful invocation, not universal correctness or termination of the `MetaM`
-adapter. It works with occurrence-preserving or merged graphs. Lossy custom identities fail;
-there is no identity fallback, second walk, replacement datum, or native-evaluation proof axiom. -/
+The proof covers this invocation, including the identity policy used here. It works with
+occurrence-preserving or merged graphs. Lossy custom identities can fail the check. -/
 public meta def certifyReification (value : Expr) (datum : RootedJsonDataInstance) : MetaM Expr := do
   unless isClosedValue value do
     throwError "spytial reify: certification requires a closed, fully instantiated value"
@@ -106,17 +102,22 @@ public meta def certifyReificationIfRequested (value : Expr) (datum : RootedJson
   if spytial.certifyReification.get (← getOptions) then
     discard <| certifyReification value datum
 
-/-- Command boundary: certified ordinary closed values use the proved typed pipeline; other
-inspection modes retain the expression adapter. Certification, when requested, still checks the
-exact emitted datum rather than trusting the compiled evaluation of the pure program. -/
+/-- The closed-value and expression walkers both return the term and relation meanings
+captured while constructing the diagram. -/
+public meta def inspectValue (value : Expr) (config : WalkConfig := {})
+    (observations : Array Expr := #[]) : MetaM InspectionResult := do
+  let result ← match ← ClosedValue.relationalize? value config observations with
+    | some result => pure result.toInspectionResult
+    | none => SpytialLean.inspectExpr value config observations
+  certifyReificationIfRequested value result.output.project
+  return result
+
+/-- Project an inspection for clients that use the data and the selector evidence. -/
 public meta def relationalizeWithEvidence (value : Expr) (config : WalkConfig := {})
     (observations : Array Expr := #[]) :
     MetaM (RootedJsonDataInstance × Provenance × SelectorEvidence) := do
-  let result ← match ← ClosedValue.relationalize? value config observations with
-    | some result => pure (result.datum, result.provenance, result.evidence)
-    | none => SpytialLean.relationalizeRootedWithEvidence value config observations
-  certifyReificationIfRequested value result.1
-  return result
+  let result ← inspectValue value config observations
+  return (result.output.project, result.prov, result.evidence)
 
 public section
 
@@ -135,7 +136,7 @@ theorem example :
 With an available `LosslessIdentity` certificate and compatible ordinary inspection semantics, `%`
 elaborates directly to the proved pure `Structural.relationalizeCandidate` application. Its round trip
 then follows from `Structural.reify_relationalize_of_lossless`, without checking a particular datum.
-Other closed values retain the expression adapter and embed its rooted datum. Open terms,
+Other closed values embed the rooted datum from the expression walk. Open terms,
 metavariables, universe parameters, and terms containing `sorry` are rejected. Optional
 `spytial.certifyReification` additionally checks the concrete datum produced during elaboration.
 -/
