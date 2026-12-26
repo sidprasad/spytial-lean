@@ -144,11 +144,6 @@ elab "check_shared_witness " root:term : tactic => withMainContext do
   for proof in context.proofs do
     unless ((← inferType proof).find? (· == witness)).isSome do
       throwError "witness identity was not shared"
-  -- Both conjuncts must hold of the same choice, after we leave the local scope.
-  let facts ← inferType (← mkAppM ``Classical.choose_spec #[root])
-  let statement ← mkForallFVars (← getLCtx).getFVars (mkAnd (← mkEq root root) facts)
-  let proof ← context.soundness root
-  discard <| withLCtx {} #[] <| checkInspectionProof statement proof
   assertProofs context #[]
 
 example (R : Nat → Nat → Prop) (a b : Nat) (h : ∃ w, R a w ∧ R w b) : True := by

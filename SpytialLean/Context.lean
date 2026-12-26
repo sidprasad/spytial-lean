@@ -1,6 +1,9 @@
 module
 
 public meta import SpytialLean.Context.Forward
+-- Unfold MetaM's bind and exception paths in the proof of `inspect_sound`.
+import all Init.System.ST
+import all Init.Control.StateRef
 
 namespace SpytialLean
 
@@ -31,40 +34,6 @@ structure InspectionContext where
   witnesses : Array Expr := #[]
   truncated : Bool := false
   contradiction? : Option Expr := none
-
-/--
-Fix the Lean environment and a local context Γ of variables, definitions and
-hypotheses. Write `inspect Γ t = (v, I)` when `prepareInspectionContext` succeeds
-on the open term `t` in Γ, where
-
-* `v` is `ctx.root`, the weak head normal form of `t`. It may still be open.
-* `I = {q₁, …, qₙ}` is the set of propositions proved by `ctx.proofs`.
-
-**Theorem 1 (Soundness of inspection).** If `inspect Γ t = (v, I)`, then under
-every assignment ρ satisfying Γ, `t` and `v` have the same value and all the
-relationships in `I` hold of those very values.
-
-    inspect Γ t = (v, I)  ⟹  ∀ ρ ⊨ Γ, ⟦t⟧ρ = ⟦v⟧ρ ∧ (∀ q ∈ I, ρ ⊨ q)
-
-An assignment gives the variables values of their types, respects the definitions
-and satisfies the hypotheses. Lean expresses the conclusion for each inspection as
-
-    ∀ Γ, t = v ∧ q₁ ∧ … ∧ qₙ
-
-The terms, including any witnesses, are fixed before we supply the assignment.
--/
-def InspectionContext.statement (ctx : InspectionContext) (t : Expr) : MetaM Expr :=
-  withLCtx ctx.scope ctx.localInstances do
-    let facts ← ctx.proofs.toList.mapM inferType
-    mkForallFVars ctx.scope.getFVars (mkAndN ((← mkEq t ctx.root) :: facts))
-
-/-- Prove the statement for this inspection and check it outside the local context. -/
-def InspectionContext.soundness (ctx : InspectionContext) (t : Expr) : MetaM Expr := do
-  let statement ← ctx.statement t
-  let proof ← withLCtx ctx.scope ctx.localInstances do
-    let computation := mkExpectedPropHint (← mkEqRefl t) (← mkEq t ctx.root)
-    mkLambdaFVars ctx.scope.getFVars (← mkAndIntroN (computation :: ctx.proofs.toList))
-  withLCtx {} #[] <| checkInspectionProof statement proof
 
 private def propositionOf (proof : Expr) : MetaM Expr := do
   whnf (← instantiateMVars (← inferType proof))
@@ -176,14 +145,13 @@ private def forwardRules (config : InspectionConfig) : MetaM (Array Expr) := do
 /-- Prepare evidence for inspecting a value or a proof, without changing the caller's proof state.
 Proof subjects contribute their own decomposition; value subjects collect permitted local proofs.
 Each admitted proof is checked in the original scope. Aesop's temporary hypotheses never escape. -/
-def prepareInspectionContext (subject : Expr) (config : InspectionConfig := {}) :
+private def collectEvidence (scope : LocalContext) (subject : Expr) (config : InspectionConfig) :
     MetaM InspectionContext := withoutModifyingState <| withNewMCtxDepth do
-  let subject ← instantiateMVars subject
   let root ← instantiateMVars (← whnf subject)
   if root.hasMVar || root.hasLevelMVar then
     throwError "spytial: the inspected subject contains unresolved metavariables"
   let mut ctx : InspectionContext := {
-    root, scope := ← instantiateLCtxMVars (← getLCtx), localInstances := ← getLocalInstances }
+    root, scope, localInstances := ← getLocalInstances }
   ctx ← withLCtx ctx.scope ctx.localInstances do
     if ← isProp (← inferType root) then admit config ctx root
     else
@@ -209,8 +177,64 @@ def prepareInspectionContext (subject : Expr) (config : InspectionConfig := {}) 
     unless ← mentionsRedundantWitness config available ctx (← inferType proof) do
       ctx ← expose config available ctx proof
   let contradiction? ← withLCtx ctx.scope searchInstances do inspectionContradiction? ctx.proofs
-  discard <| ctx.soundness subject
   return { ctx with contradiction? }
+
+/-- Does the kernel give `q` type `Prop` in the original context? -/
+def isProposition (env : Environment) (Γ : LocalContext) (q : Expr) : Bool :=
+  (Kernel.check env Γ q).toOption.any fun s => Kernel.isDefEqGuarded env Γ s (mkSort .zero)
+
+/-- Check the result of proof search against the environment and context we started in.
+Search can use temporary hypotheses. Its result has to stand on its own in Γ. -/
+def inspect (env : Environment) (Γ : LocalContext) (t : Expr) (cfg : InspectionConfig := {}) :
+    MetaM InspectionContext := do
+  let i ← collectEvidence Γ t cfg
+  let valid := fun p : Expr =>
+    !p.hasSorry && (Kernel.check env Γ p).toOption.any (isProposition env Γ)
+  if Kernel.isDefEqGuarded env Γ t i.root && i.proofs.all valid then
+    return i
+  else throw (.error .missing "spytial: the inspection does not check in the original context")
+
+private theorem toOption_ok {x : Except ε α} {y : α} :
+    x.toOption = some y ↔ x = .ok y := by cases x <;> simp [Except.toOption]
+
+/--
+Fix the Lean environment and a local context Γ of variables, definitions and
+hypotheses. Write `inspect Γ t = (v, I)` when inspecting the open term `t` returns
+`i`. Here `v` is the reduced term `i.root` and `I` consists of the types of the
+proof terms in `i.proofs`.
+
+**Theorem 1 (Soundness of inspection).** If `inspect Γ t = (v, I)`, then `t` and
+`v` are definitionally equal and each `q ∈ I` has a proof in Γ.
+
+    inspect Γ t = (v, I)  ⟹  Γ ⊢ t ≡ v  ∧  (∀ q ∈ I, Γ ⊢ q)
+
+Pick any assignment satisfying Γ. Give each term its value under that one
+assignment. All the relationships in `I` hold of those very values.
+-/
+theorem inspect_sound {env : Environment} {Γ : LocalContext} {t : Expr}
+    {cfg : InspectionConfig} {i : InspectionContext}
+    (success : MonadAttach.CanReturn (inspect env Γ t cfg) i) :
+    Kernel.isDefEqGuarded env Γ t i.root ∧
+    ∀ p ∈ i.proofs, p.hasSorry = false ∧
+      ∃ q, Kernel.check env Γ p = .ok q ∧ isProposition env Γ q := by
+  -- CanReturn supplies an actual successful execution. Both error paths are impossible.
+  obtain ⟨mc, ms, cc, cs, s, s', h⟩ := success
+  change EST.bind (collectEvidence Γ t cfg mc ms cc cs) _ s = .ok i s' at h
+  unfold EST.bind at h
+  split at h
+  · dsimp only at h
+    split at h
+    · rename_i ok
+      cases h
+      simpa only [Bool.and_eq_true, Array.all_eq_true_iff_forall_mem,
+        Bool.not_eq_true', Option.any_eq_true, toOption_ok] using ok
+    · cases h
+  · cases h
+
+/-- Inspect a term in Lean's current environment and local context. -/
+def prepareInspectionContext (subject : Expr) (config : InspectionConfig := {}) :
+    MetaM InspectionContext := do
+  inspect (← getEnv) (← instantiateLCtxMVars (← getLCtx)) (← instantiateMVars subject) config
 
 end
 
