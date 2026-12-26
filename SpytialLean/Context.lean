@@ -32,6 +32,33 @@ structure InspectionContext where
   truncated : Bool := false
   contradiction? : Option Expr := none
 
+/--
+**Soundness of inspection.** Fix the Lean environment and the local context Γ.
+Pick any assignment satisfying Γ. Give each term its value under that one assignment.
+All the relationships we found hold of those very values.
+
+    q ∈ I  ⟹  Γ ⊨ q
+
+Let `t` be the subject, `v` its weak head normal form in `ctx.root`, and `qᵢ` the
+types of the proofs in `ctx.proofs`. We ask Lean to check a single proof of
+
+    ∀ Γ, t = v ∧ q₁ ∧ … ∧ qₙ
+
+This is uniform. We fix the terms, including any witnesses, before choosing an
+assignment. Their values may vary with the assignment. Whether a fact is
+relevant to `t` is a separate question.
+-/
+def InspectionContext.soundness (ctx : InspectionContext) (subject : Expr) : MetaM Expr := do
+  let (statement, proof) ← withLCtx ctx.scope ctx.localInstances do
+    let eq ← mkEq subject ctx.root
+    let computation := mkExpectedPropHint (← mkEqRefl subject) eq
+    let proofs := ctx.proofs.toList
+    let claims := mkAndN (eq :: (← proofs.mapM inferType))
+    let body ← mkAndIntroN (computation :: proofs)
+    let xs := ctx.scope.getFVars
+    return (← mkForallFVars xs claims, ← mkLambdaFVars xs body)
+  withLCtx {} #[] <| checkInspectionProof statement proof
+
 private def propositionOf (proof : Expr) : MetaM Expr := do
   whnf (← instantiateMVars (← inferType proof))
 
@@ -144,7 +171,8 @@ Proof subjects contribute their own decomposition; value subjects collect permit
 Each admitted proof is checked in the original scope. Aesop's temporary hypotheses never escape. -/
 def prepareInspectionContext (subject : Expr) (config : InspectionConfig := {}) :
     MetaM InspectionContext := withoutModifyingState <| withNewMCtxDepth do
-  let root ← instantiateMVars (← whnf (← instantiateMVars subject))
+  let subject ← instantiateMVars subject
+  let root ← instantiateMVars (← whnf subject)
   if root.hasMVar || root.hasLevelMVar then
     throwError "spytial: the inspected subject contains unresolved metavariables"
   let mut ctx : InspectionContext := {
@@ -174,6 +202,7 @@ def prepareInspectionContext (subject : Expr) (config : InspectionConfig := {}) 
     unless ← mentionsRedundantWitness config available ctx (← inferType proof) do
       ctx ← expose config available ctx proof
   let contradiction? ← withLCtx ctx.scope searchInstances do inspectionContradiction? ctx.proofs
+  discard <| ctx.soundness subject
   return { ctx with contradiction? }
 
 end
