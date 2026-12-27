@@ -33,3 +33,10 @@ the list `[7, 8]`. The second uses `h` to draw `xs` with head `7` and tail `tail
 Inside a function, wrap an expression as `spytial e` to inspect its value.
 
 [Layouts](docs/layout.md) · [Observations](docs/observations.md) · [Proof contexts](docs/context-inspection.md) · [Comparing inspections](docs/theorem-inspections.md) · [Development guide](DEVGUIDE.md)
+
+## Evaluation
+
+[What can a reader infer from a diagram?](docs/evaluation.md) covers soundness,
+three proofs in progress and how to run the checks with `just evaluate`.
+[Comparing ProofWidgets and Spytial](docs/proofwidgets.md) covers eight examples
+from the pinned ProofWidgets demos.

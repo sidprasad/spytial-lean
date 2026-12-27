@@ -6,6 +6,8 @@ public import SpytialLeanInspectionSemantics.Decoder
 public import SpytialLeanInspectionSemantics.Trace
 public import SpytialLeanInspectionSemantics.Inspection
 public import SpytialLeanInspectionSemantics.Correctness
+public import SpytialLeanInspectionSemantics.Query
+public import SpytialLeanInspectionSemantics.QueryBoundary
 
 /-!
 # Soundness of partial inspection and reconstruction of values
@@ -20,6 +22,30 @@ Lean expressions and the choice of evidence abstract.
 For example, inspecting `h : xs = 7 :: tail` can expose the tuple `head(xs, 7)`. A plan that
 skips `h` can omit that true tuple. Once the plan records the cons cell, both its head and tail
 fields are included (`inspect_contains_recorded_structure`).
+
+## Soundness of positive queries
+
+Suppose an inspection of `A` reports `A ⊆ m` and `m ⊆ B`. A reader can follow
+the two arrows through a single set even when `m` is unnamed. If the proof then
+splits into cases, that path still has a witness in each case. The drawing need
+not contain a direct arrow from `A` to `B`.
+
+[`reported_query_holds_in_context`](SpytialLeanInspectionSemantics/Query.lean)
+lifts tuple soundness to identity, union, intersection, converse, composition and
+nonempty transitive closure of typed binary relations. Evaluating the atoms at
+one assignment preserves edges and shared endpoints. A later context may bind
+new variables provided its assignments restrict to assignments satisfying the
+original hypotheses. The result concerns truth under those assignments. A new
+inspection can choose different evidence. To turn a path into a single fact,
+`Instance.Sound.path` also requires transitivity of the relation in the model.
+
+[Three counterexamples](SpytialLeanInspectionSemantics/QueryBoundary.lean)
+explain the limits. A missing row can be true, two nodes can denote the same value,
+and a parameter projected out of two rows may differ between them. The theorem
+requires a consistent denotation for each node and a fixed interpretation for
+each resolved relation. For example, removing the relation parameter from
+`Steps R x y` licenses `∃ R, Steps R x y` separately for each row. It makes no claim
+about all selector expressions, placement on screen, or the JavaScript evaluator.
 
 ## Reconstruction of literal and inductive values
 

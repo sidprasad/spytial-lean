@@ -14,6 +14,11 @@ test:
 demos:
     lake build Demos
 
+# Inspect the actual demo widgets and check their relational and spatial claims.
+evaluate:
+    lake build SpytialLeanInspectionSemantics Demos
+    node widget/evaluation.mjs
+
 # rebuild widget JS and re-embed it
 widget-reload:
     cd widget && pnpm run build

@@ -78,6 +78,14 @@ export async function leanDocument(file, text = fs.readFileSync(file, 'utf8')) {
         send({ method: 'textDocument/didChange', params: { textDocument: { uri, version: 2 },
           contentChanges: [{ text: newText }] } });
       },
+      async shutdown() {
+        clearInterval(keepAlive);
+        try {
+          await request('shutdown', null);
+          send({ method: 'exit' });
+          server.stdin.end();
+        } catch (error) { server.kill(); throw error; }
+      },
       close: () => { clearInterval(keepAlive); server.kill(); },
     };
   } catch (error) { server.kill(); throw error; }
