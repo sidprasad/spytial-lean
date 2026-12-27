@@ -4,6 +4,8 @@ public meta import SpytialLean.Context
 public meta import SpytialLean.Relationalizer
 public meta import SpytialLean.PredicateObservation
 public meta import SpytialLean.SelectorElab
+import all Init.System.ST
+import all Init.Control.StateRef
 
 namespace SpytialLean
 
@@ -20,11 +22,9 @@ proof types as relations, equalities as structural refinements, and requested ob
 computations or focused proof obligations. The same path serves function and theorem inspections.
 -/
 
-private meta def isNegation (proposition : Expr) : Bool :=
-  match proposition with
-  | .app (.const ``Not _) _ => true
-  | .forallE _ _ body _ => !body.hasLooseBVar 0 && body.isConstOf ``False
-  | _ => false
+private meta def negated? : Expr → Option Expr
+  | .app (.const ``Not _) p | .forallE _ p (.const ``False _) _ => some p
+  | _ => none
 
 /-- The implementation output corresponding to the metatheory's checked `Proposition` boundary.
     `head` retains declaration/free-variable identity even when two heads share a display name. -/
@@ -44,7 +44,7 @@ public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleSh
       return some { relation := name, head := domain.getAppFn, arguments := args.push result }
     if let some (name, args) ← graphSide? result then
       return some { relation := name, head := result.getAppFn, arguments := args.push domain }
-  if isNegation proposition then return none
+  if (negated? proposition).isSome then return none
   let some name ← propRelName? proposition.getAppFn | return none
   let args ← dataArgsOf proposition
   if args.isEmpty then return none
@@ -542,7 +542,7 @@ private meta def contextTerm (cfg : WalkConfig) (e : Expr) : MetaM Expr :=
 /-- Symbolic data occurrences in a fact, excluding types, proof terms,
     instances, and function heads. Closed scalars such as `0` and `1` are not
     bridges between otherwise unrelated facts, unless explicitly selected. -/
-private meta partial def contextualTerms (cfg : WalkConfig) (root e : Expr) :
+private meta partial def contextualTerms (root : Expr) (args : Array Expr) :
     MetaM (Std.HashSet ExprStructEq) := do
   let rec visit (e : Expr) : StateT (Std.HashSet ExprStructEq) MetaM Unit := do
     unless e.hasLooseBVars do
@@ -561,7 +561,7 @@ private meta partial def contextualTerms (cfg : WalkConfig) (root e : Expr) :
     | .mdata _ body => visit body
     | .proj _ _ body => visit body
     | _ => for argument in e.getAppArgs do visit argument
-  let (_, terms) ← (visit (← contextTerm cfg e)).run {}
+  let (_, terms) ← (args.forM visit).run {}
   return terms
 
 /-- Whether `e` is a constructor-built value of a recursive inductive. Such a
@@ -612,21 +612,60 @@ private meta partial def mentionsAlternateRecursiveValue (cfg : WalkConfig)
       return true
   return false
 
-/-- Keep the certified component connected to the values actually represented
-    by the selected root. Preparation has already checked the proofs and contradictions;
-    projection only selects a subset of the retained proofs and witness terms. -/
-private meta def projectToRepresentation (context : InspectionContext) (baseConfig : WalkConfig)
-    (observations : Array Expr) : MetaM InspectionContext := withoutModifyingEnv do
+meta section
+
+/-- A fact in K, the terms it is about, and the terms we can follow from it. -/
+structure FactTerms (K : Array Expr) where
+  proof : {p // p ∈ K}
+  subjects : Array ExprStructEq
+  participants : Std.HashSet ExprStructEq
+
+/-- The terms represented by v and the data occurrences of the available facts. -/
+structure ContextTerms (K : Array Expr) where
+  roots : Std.HashSet ExprStructEq
+  facts : Array (FactTerms K)
+
+/-- A finite chain starting at the inspected value or one of its parts. -/
+inductive Relevant {K : Array Expr} (t : ContextTerms K) : FactTerms K → Prop where
+  | direct {f} (mem : f ∈ t.facts) (root : ∃ x ∈ f.subjects, x ∈ t.roots) : Relevant t f
+  | via {f g} (prev : Relevant t f) (mem : g ∈ t.facts)
+      (shared : ∃ x ∈ g.subjects, x ∈ f.participants) : Relevant t g
+
+/-- Follow each reachable fact once. Keep the original order for the datum. -/
+private def relevantFacts {K : Array Expr} (t : ContextTerms K) :
+    Array {f // Relevant t f} := Id.run do
+  let mut found : Array (Option {f // Relevant t f}) := t.facts.attach.map fun ⟨f, mem⟩ =>
+    if h : f.subjects.any t.roots.contains then
+      some ⟨f, .direct mem (Array.any_eq_true'.mp h)⟩
+    else none
+  let mut queue := found.filterMap id
+  let indexed := t.facts.attach.zipIdx
+  for i in [:t.facts.size] do
+    let some prev := queue[i]? | break
+    for (⟨f, mem⟩, j) in indexed do
+      if hj : j < found.size then
+        if found[j].isSome then continue
+        if h : f.subjects.any prev.val.participants.contains then
+          let next : {f // Relevant t f} := ⟨f, .via prev.property mem (Array.any_eq_true'.mp h)⟩
+          found := found.set j (some next)
+          queue := queue.push next
+  return found.filterMap id
+
+/-- Compute the data terms used for relevance before replacing symbolic quantities by
+their known values. A shared literal alone should not connect two facts. -/
+def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
+    (observations : Array Expr) : MetaM (ContextTerms context.proofs) := withoutModifyingEnv do
   let cfg ← contextWalkConfig context { baseConfig with recordTerms := true } observations
-  let root ← contextTerm cfg context.root
+  let root ← normalizeReferenceTerm context.root
   let (_, state) ← StateT.run (s := {}) do
     -- Preallocate witness identities, but only occurrences visited from the
     -- root enter observationTerms. Unrelated witnesses are not seed anchors.
     let _ ← addWitnesses context false
-    let _ ← walkExpr cfg (← contextArgument cfg root)
+    let _ ← walkExpr cfg root
     pure ()
   let mut anchors : Std.HashSet ExprStructEq := {}
   anchors := anchors.insert ⟨root⟩
+  for (id, _) in state.fvarAtoms do anchors := anchors.insert ⟨mkFVar id⟩
   let mut representedTerms : Std.HashSet ExprStructEq := {}
   let mut representedTypes : Std.HashSet Name := {}
   for (term, _) in state.observationTerms do
@@ -640,34 +679,98 @@ private meta def projectToRepresentation (context : InspectionContext) (baseConf
     representedTerms := representedTerms.insert ⟨representative⟩
     if let some typeName ← typeHead? (← inferType representative) then
       representedTypes := representedTypes.insert typeName
-  representedTerms := representedTerms.insert ⟨root⟩
+  representedTerms := representedTerms.insert ⟨← contextTerm cfg root⟩
   if let some typeName ← typeHead? (← inferType root) then
     representedTypes := representedTypes.insert typeName
-  let candidates ← context.proofs.mapM fun fact => do
-    contextualTerms cfg root (← displayedProposition fact)
-  let mut stale : Array Bool := #[]
-  for index in [:context.proofs.size] do
-    let proposition ← displayedProposition context.proofs[index]!
-    let isRefinement := (← refinementOf? proposition).isSome
-    let isStale ← if isRefinement then pure false else
-      mentionsAlternateRecursiveValue cfg representedTerms representedTypes proposition
-    stale := stale.push isStale
-  let mut selected : Std.HashSet Nat := {}
-  let mut changed := true
-  while changed do
-    changed := false
-    for index in [:context.proofs.size] do
-      if selected.contains index || stale[index]! then continue
-      let terms := candidates[index]!
-      if terms.toArray.any anchors.contains then
-        selected := selected.insert index
-        changed := true
-        for term in terms do anchors := anchors.insert term
-  let proofs := context.proofs.zipIdx |>.filter (fun (_, i) => selected.contains i) |>.map (·.1)
-  let propositions ← proofs.mapM displayedProposition
-  return { context with proofs, witnesses := context.witnesses.filter (fun witness =>
-    (root.find? (·.equal witness)).isSome ||
-      propositions.any (fun proposition => (proposition.find? (·.equal witness)).isSome)) }
+  let mut facts := #[]
+  for proof in context.proofs.attach do
+    let p ← normalizeReferenceTerm (← displayedProposition proof.val)
+    let shape ← refinementOf? p
+    if shape.isNone &&
+        (← mentionsAlternateRecursiveValue cfg representedTerms representedTypes p) then continue
+    -- Negation preserves the participants of a relation. A disjunction or implication
+    -- can be relevant evidence, but its separate claims do not connect their terms.
+    let args ← dataArgsOf ((negated? p).getD p)
+    let terms ← contextualTerms root (if args.isEmpty then #[p] else args)
+    let mut subjects := terms.toArray
+    -- Follow a field from its owner, a function from its arguments and a predicate
+    -- from any participant. Sharing a result does not identify its source.
+    if let some (id, value) := shape then
+      subjects := #[⟨mkFVar id⟩, ⟨value⟩]
+    else if let some (_, lhs, rhs) := p.eq? then
+      let left := (← graphSide? lhs).isSome
+      let right := (← graphSide? rhs).isSome
+      if left != right then
+        subjects := (← contextualTerms root #[if left then lhs else rhs]).toArray
+    facts := facts.push { proof, subjects, participants := if args.isEmpty then {} else terms }
+  return { roots := anchors, facts }
+
+/-- Retain only the proofs used for the datum and their shared witnesses. -/
+@[expose] def InspectionContext.withFacts (i : InspectionContext)
+    (facts : Array (FactTerms i.proofs)) : InspectionContext :=
+  { i with
+    proofs := facts.map (·.proof.val)
+    witnesses := i.witnesses.filter fun w =>
+      (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
+
+/-- Build the datum from the supplied knowledge, including any requested observations. -/
+def contextView (subject : Expr) (context : InspectionContext) (cfg : WalkConfig)
+    (observations predicates : Array Expr) : MetaM ContextView := do
+  let (data, prov, datum, inspection, evidence) ←
+    relationalizeContextInspection context cfg observations (some subject)
+  let (data, evidence) ←
+    observePredicates ⟨datum, data, prov, evidence, inspection.root⟩ predicates
+  let inspection := { inspection with term := (← ppExpr subject).pretty }
+  return { context, data, prov, datum, inspection, evidence }
+
+/-- Relationalize an inspected value using the facts reachable from that value. -/
+def relationalizeValue (subject : Expr) (i : InspectionContext) (cfg : WalkConfig)
+    (observations predicates : Array Expr) : MetaM ContextView := do
+  let t ← contextTerms i cfg observations
+  contextView subject (i.withFacts (relevantFacts t).unattach) cfg observations predicates
+
+private theorem returns_bind {a : MetaM α} {k : α → MetaM β} {b : β}
+    (h : MonadAttach.CanReturn (a >>= k) b) :
+    ∃ x, MonadAttach.CanReturn a x ∧ MonadAttach.CanReturn (k x) b := by
+  obtain ⟨mc, ms, cc, cs, s, s', h⟩ := h
+  change EST.bind (a mc ms cc cs) _ s = .ok b s' at h
+  unfold EST.bind at h
+  split at h
+  · exact ⟨_, ⟨mc, ms, cc, cs, s, _, by assumption⟩, ⟨mc, ms, cc, cs, _, s', h⟩⟩
+  · cases h
+
+/--
+Inspection tells us which facts hold. Why does a fact belong in the datum for this value?
+
+Write `(v, K)` for the inspected value `i.root` and the facts proved by `i.proofs`.
+Start with `v` and its parts. Follow a fact about a term we have reached to the other
+terms it concerns. A negative fact can connect terms without asserting a positive tuple.
+
+**Theorem 2 (Relevance of relationalization).** If relationalizing `(v, K)` returns
+`d`, then `d` was built from `v` and a subset of `K`. Every fact in that subset has
+a finite chain back to `v`.
+-/
+theorem relationalize_relevant {subject : Expr} {i : InspectionContext}
+    {cfg : WalkConfig} {obs preds : Array Expr} {d : ContextView}
+    (success : MonadAttach.CanReturn (relationalizeValue subject i cfg obs preds) d) :
+    ∃ (t : ContextTerms i.proofs) (used : Array (FactTerms i.proofs)),
+      MonadAttach.CanReturn (contextTerms i cfg obs) t ∧
+      (∀ f ∈ used, Relevant t f) ∧ d.context = i.withFacts used ∧
+      MonadAttach.CanReturn (contextView subject (i.withFacts used) cfg obs preds) d := by
+  unfold relationalizeValue at success
+  obtain ⟨t, ht, hd⟩ := returns_bind success
+  refine ⟨t, (relevantFacts t).unattach, ht, ?_, ?_, hd⟩
+  · intro f mem
+    obtain ⟨h, _⟩ := Array.mem_unattach.mp mem
+    exact h
+  · unfold contextView at hd
+    obtain ⟨⟨_, _, _, _, _⟩, _, hd⟩ := returns_bind hd
+    obtain ⟨⟨_, _⟩, _, hd⟩ := returns_bind hd
+    obtain ⟨_, _, _, _, _, _, _, _, h⟩ := returns_bind hd
+    cases h
+    rfl
+
+end
 
 /-- Project and draw already prepared evidence, including on a counterfactual replay. -/
 public meta def inspectPreparedContext (subject : Expr) (context : InspectionContext)
@@ -675,15 +778,10 @@ public meta def inspectPreparedContext (subject : Expr) (context : InspectionCon
     MetaM (ContextViewStatus × Option ContextView) := do
   if context.contradiction?.isSome then return ({ inconsistent := true }, none)
   withLCtx context.scope context.localInstances do
-    let context ← if inspectionConfig.rootOnly && !(← isProp (← inferType subject)) then
-      projectToRepresentation context walkConfig observations
-    else pure context
-    let (data, prov, datum, inspection, evidence) ←
-      relationalizeContextInspection context walkConfig observations (some subject)
-    let (data, evidence) ← observePredicates ⟨datum, data, prov, evidence, inspection.root⟩ predicates
-    let inspection := { inspection with term := (← ppExpr subject).pretty }
-    return ({ truncated := context.truncated },
-      some { context, data, prov, datum, inspection, evidence })
+    let view ← if inspectionConfig.rootOnly && !(← isProp (← inferType subject)) then
+      relationalizeValue subject context walkConfig observations predicates
+    else contextView subject context walkConfig observations predicates
+    return ({ truncated := context.truncated }, some view)
 
 /-- Enrich the local context with standard proof-producing operations, then select and interpret
     the evidence relevant to this inspection. The caller's proof state is unchanged. -/
