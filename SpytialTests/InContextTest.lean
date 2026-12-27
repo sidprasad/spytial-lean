@@ -35,11 +35,34 @@ private meta def viewOf (label : String) (root : Expr) (config : InspectionConfi
   withLocalDeclD `x α fun x => do
   withLocalDeclD `y α fun y => do
   withLocalDeclD `z α fun z => do
-  withLocalDeclD `h₁ (mkApp2 R x y) fun _ => do
   withLocalDeclD `h₂ (mkApp2 S y z) fun _ => do
-    let view ← viewOf "consumer.connected" x
-    assertCanon "consumer.connected" view.data
-      "α|x\nα|y\nα|z\nR[α,α]:0,1\nS[α,α]:1,2"
+    withLocalDeclD `h₁ (mkApp2 R x y) fun _ => do
+      let view ← viewOf "consumer.connected" x
+      assertCanon "consumer.connected" view.data
+        "α|x\nα|y\nα|z\nR[α,α]:0,1\nS[α,α]:1,2"
+    -- Negation connects the participants without supplying a positive tuple.
+    withLocalDeclD `h₁ (mkNot (mkApp2 R x y)) fun _ => do
+      let view ← viewOf "negative" x
+      assertCanon "negative" view.data "α|x\nα|y\nα|z\nS[α,α]:1,2"
+    let choice := mkOr (mkApp2 R x x) (mkApp2 R y y)
+    withLocalDeclD `choice choice fun _ => do
+      assertCanon "separate alternatives" (← viewOf "choice" x).data "α|x"
+
+-- Neither a common result nor a common numeral makes two inputs interchangeable.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+  withLocalDeclD `k nat fun k => do
+  withLocalDeclD `f (← mkArrow nat nat) fun f => do
+    withLocalDeclD `hx (← mkEq (mkApp f x) k) fun _ => do
+      withLocalDeclD `hy (← mkEq k (mkApp f y)) fun _ => do
+        assertCanon "function direction" (← viewOf "f" x).data "Nat|x\nNat|k\nf[Nat,Nat]:0,1"
+    withLocalDeclD `hx (← mkEq x (mkRawNatLit 7)) fun _ => do
+    withLocalDeclD `hy (← mkEq y (mkRawNatLit 7)) fun _ => do
+    withLocalDeclD `px (← mkAppM ``LT.lt #[x, k]) fun _ => do
+    withLocalDeclD `py (← mkAppM ``LE.le #[y, mkRawNatLit 9]) fun _ => do
+      assertCanon "scalar identity" (← viewOf "x" x).data "Nat|7\nNat|k\nlt[Nat,Nat]:0,1"
 
 /-! ## Checked decoder boundary -/
 
