@@ -1,25 +1,14 @@
 module
 
-public import SpytialLeanInspectionSemantics.Relational
-public import SpytialLeanInspectionSemantics.Structural
-public import SpytialLeanInspectionSemantics.Decoder
-public import SpytialLeanInspectionSemantics.Trace
-public import SpytialLeanInspectionSemantics.Inspection
-public import SpytialLeanInspectionSemantics.Correctness
+public meta import SpytialLeanInspectionSemantics.Inspection
 
 /-!
-# Soundness of partial inspection and reconstruction of values
+# Inspection, relationalization and reconstruction
 
-## Soundness under partial inspection
-
-Every tuple an inspection reports holds under every assignment satisfying the local hypotheses.
-`reported_tuple_holds_in_context` proves this for any plan, assuming the retained facts follow
-from the context and the evaluation rules preserve meaning. The model leaves the translation of
-Lean expressions and the choice of evidence abstract.
-
-For example, inspecting `h : xs = 7 :: tail` can expose the tuple `head(xs, 7)`. A plan that
-skips `h` can omit that true tuple. Once the plan records the cons cell, both its head and tail
-fields are included (`inspect_contains_recorded_structure`).
+[Inspection.lean](SpytialLeanInspectionSemantics/Inspection.lean) proves two properties
+of the Lean implementation. Given an open term, `inspect_sound` tells us why we can
+believe the facts we learned. Given the inspected value and those facts,
+`relationalize_relevant` tells us why each fact we kept belongs in the datum.
 
 ## Reconstruction of literal and inductive values
 

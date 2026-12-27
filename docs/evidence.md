@@ -140,11 +140,10 @@ reification retain their existing proof obligations where applicable.
 - `SpytialLean/LeanSelector.lean` and `PredicateObservation.lean`: evidence lookup,
   simplification, and predicate observations over represented terms.
 
-A search budget can leave true facts undiscovered. In the inspection model, every
-reported tuple holds under every assignment satisfying the local hypotheses, provided
-the retained facts follow from those hypotheses and the evaluation rules preserve
-meaning. Regression tests cover the adapter's proof export, witness sharing, exclusion,
-and search bounds. [Inspection soundness and value reification](../metatheory/SpytialLeanInspectionSemantics.lean)
+A search budget can leave true facts undiscovered. [The inspection theorems](../metatheory/SpytialLeanInspectionSemantics/Inspection.lean)
+show that the kernel checks each returned proof in the original context and that
+every fact retained for a root-only value inspection has a finite chain back to
+the inspected value.
 
 ## Why the adapter remains
 

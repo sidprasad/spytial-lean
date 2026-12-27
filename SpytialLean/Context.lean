@@ -1,9 +1,6 @@
 module
 
 public meta import SpytialLean.Context.Forward
--- Unfold MetaM's bind and exception paths in the proof of `inspect_sound`.
-import all Init.System.ST
-import all Init.Control.StateRef
 
 namespace SpytialLean
 
@@ -193,43 +190,6 @@ def inspect (env : Environment) (Γ : LocalContext) (t : Expr) (cfg : Inspection
   if Kernel.isDefEqGuarded env Γ t i.root && i.proofs.all valid then
     return i
   else throw (.error .missing "spytial: the inspection does not check in the original context")
-
-private theorem toOption_ok {x : Except ε α} {y : α} :
-    x.toOption = some y ↔ x = .ok y := by cases x <;> simp [Except.toOption]
-
-/--
-Fix the Lean environment and a local context Γ of variables, definitions and
-hypotheses. Write `inspect Γ t = (v, I)` when inspecting the open term `t` returns
-`i`. Here `v` is the reduced term `i.root` and `I` consists of the types of the
-proof terms in `i.proofs`.
-
-**Theorem 1 (Soundness of inspection).** If `inspect Γ t = (v, I)`, then `t` and
-`v` are definitionally equal and each `q ∈ I` has a proof in Γ.
-
-    inspect Γ t = (v, I)  ⟹  Γ ⊢ t ≡ v  ∧  (∀ q ∈ I, Γ ⊢ q)
-
-Pick any assignment satisfying Γ. Give each term its value under that one
-assignment. All the relationships in `I` hold of those very values.
--/
-theorem inspect_sound {env : Environment} {Γ : LocalContext} {t : Expr}
-    {cfg : InspectionConfig} {i : InspectionContext}
-    (success : MonadAttach.CanReturn (inspect env Γ t cfg) i) :
-    Kernel.isDefEqGuarded env Γ t i.root ∧
-    ∀ p ∈ i.proofs, p.hasSorry = false ∧
-      ∃ q, Kernel.check env Γ p = .ok q ∧ isProposition env Γ q := by
-  -- CanReturn supplies an actual successful execution. Both error paths are impossible.
-  obtain ⟨mc, ms, cc, cs, s, s', h⟩ := success
-  change EST.bind (collectEvidence Γ t cfg mc ms cc cs) _ s = .ok i s' at h
-  unfold EST.bind at h
-  split at h
-  · dsimp only at h
-    split at h
-    · rename_i ok
-      cases h
-      simpa only [Bool.and_eq_true, Array.all_eq_true_iff_forall_mem,
-        Bool.not_eq_true', Option.any_eq_true, toOption_ok] using ok
-    · cases h
-  · cases h
 
 /-- Inspect a term in Lean's current environment and local context. -/
 def prepareInspectionContext (subject : Expr) (config : InspectionConfig := {}) :
