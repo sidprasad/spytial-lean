@@ -727,4 +727,44 @@ private inductive Path (p : Nat → Nat) : Nat → Nat → Prop where
       if has relQ "a" "c" || has relP "c" "a" then throwError "mixed predicate captures"
       for proof in result.evidence.proofs do checkWithKernel proof
 
+-- A relation parameter is fixed even when it has no column in the datum.
+private inductive Reach (r : Nat → Nat → Prop) : Nat → Nat → Prop where
+  | refl (x) : Reach r x x
+  | step {x y} : r x y → Reach r x y
+
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  let rel ← mkArrow nat (← mkArrow nat (mkSort .zero))
+  withLocalDeclD `r rel fun r => do
+  withLocalDeclD `s rel fun s => do
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+    let pr := mkApp (mkConst ``Reach) r
+    let ps := mkApp (mkConst ``Reach) s
+    withLocalDeclD `hs (mkApp2 ps x y) fun _ => do
+      withLocalDeclD `hr (mkApp2 pr y x) fun _ => do
+        let (_, some v) ← inspectInContext x | throwError "missing view"
+        for p in [pr, ps] do
+          assertCount "distinguish the two predicates before observation"
+            v.data (← predicateObservationName p) 1
+      withLocalDeclD `hn (mkNot (mkApp2 pr x y)) fun _ => do
+        for predicates in [#[], #[pr], #[pr, ps], #[ps, pr]] do
+          let (_, some v) ← inspectInContext x {} {} #[] predicates | throwError "missing view"
+          assertCount "only reflexive pairs for r" v.data (← predicateObservationName pr)
+            (if predicates.contains pr then 2 else 0)
+          let name ← if predicates.isEmpty then pure "Reach" else predicateObservationName ps
+          assertCount "keep the proved pair for s" v.data name
+            (if predicates.contains ps then 3 else 1)
+          if predicates == #[pr] then
+            let some t := (tuples v.data name)[0]? | throwError "missing pair for s"
+            let rName ← predicateObservationName pr
+            -- Retain every proof. Only change the output, by assigning the pair
+            -- to the wrong predicate or by exchanging the endpoints.
+            for (target, wrong) in [(rName, t), (name, { t with atoms := t.atoms.reverse })] do
+              let relations := v.data.relations.map fun rel =>
+                if rel.name == target then { rel with tuples := rel.tuples.push wrong } else rel
+              let changed := { v with data := { v.data with relations } }
+              if (← observing? (changed.check (← getEnv) x)).isSome then
+                throwError "accepted a false tuple in {target}"
+
 end ContextInspectionTest

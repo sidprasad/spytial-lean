@@ -410,8 +410,9 @@ private meta def preparedContextProps? (subject : Expr) (prepared : InspectionCo
   let spec? ← match ops? with
     | some ops => do
       let scope ← scopeForContext view.context (← scopeForExpr subject) observations
-      let scope := if observations.isEmpty && predicates.isEmpty then scope
-        else scopeWithObservedData scope view.data
+      -- Even without explicit observations, two instances of a predicate
+      -- can have different names once their fixed parameters are visible.
+      let scope := scopeWithObservedData scope view.data
       some <$> elabUseSiteOps subject ops (some scope)
     | none => lookupTypeSpec subject
   -- Both selector styles range over this datum. Lean predicates retain the

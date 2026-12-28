@@ -25,11 +25,13 @@ private meta def negated? : Expr → Option Expr
   | _ => none
 
 /-- The relation and data arguments of a proposition that contributes a tuple.
-    `head` retains declaration/free-variable identity even when two heads share a display name. -/
+    `application` retains the parameters that do not appear as columns. -/
 public meta structure PropTupleShape where
   relation : String
-  head : Expr
+  application : Expr
   arguments : Array Expr
+
+public meta def PropTupleShape.head (s : PropTupleShape) : Expr := s.application.getAppFn
 
 /-- The positive relation represented by a known proposition. Equations with a
     named application become function-graph tuples. Negative and disjunctive
@@ -39,14 +41,14 @@ public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleSh
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
     if let some (name, args) ← graphSide? domain then
-      return some { relation := name, head := domain.getAppFn, arguments := args.push result }
+      return some { relation := name, application := domain, arguments := args.push result }
     if let some (name, args) ← graphSide? result then
-      return some { relation := name, head := result.getAppFn, arguments := args.push domain }
+      return some { relation := name, application := result, arguments := args.push domain }
   if (negated? proposition).isSome then return none
   let some name ← propRelName? proposition.getAppFn | return none
   let args ← dataArgsOf proposition
   if args.isEmpty then return none
-  return some { relation := name, head := proposition.getAppFn, arguments := args }
+  return some { relation := name, application := proposition, arguments := args }
 
 /-- An equality that supplies visible structure for a local variable. An
     equation involving a named application remains a relation instead. -/
@@ -229,17 +231,17 @@ private meta def walkFact (cfg : WalkConfig)
   let rawArguments := shape.arguments
   let rawTypes ← rawArguments.mapM fun argument => do
     sigOfType (← inferType argument)
-  let relationId ← headRelationId shape.head rawTypes
+  let relationId ← applicationRelationId shape.application rawTypes
+    (!shape.application.equal proposition)
   -- A checked equation about an observed application names the same output as its
   -- observation. Reuse that result by source expression, rather than walking an
   -- equivalent RHS (e.g. `h + 1` reduced to `Nat.succ h`) into a second value.
   let observedResult? ← do
-    if !cfg.observations.any (fun observation => observation.getAppFn.equal shape.head) then
+    if !cfg.observations.any (fun o => o.getAppFn.equal shape.head) then
       pure none
     else
-      let some (_, lhs, rhs) := proposition.eq? | pure none
-      let source := if lhs.getAppFn.equal shape.head then lhs else rhs
-      let source ← contextArgument cfg source
+      let some _ := proposition.eq? | pure none
+      let source ← contextArgument cfg shape.application
       pure (← get).applicationAtoms[(⟨source⟩ : ExprStructEq)]?
   let mut anchors := initialAnchors
   let mut atomIds := #[]
@@ -497,6 +499,8 @@ private meta def relationalizeContextInspection (context : InspectionContext)
     return (state.toDataInstance, state.provenance,
       substituteKnown refinements 8 context.root, inspection, {
         terms := state.selectorTerms
+        meanings := state.meanings
+        usesCustom := !state.customSeen.isEmpty
         proofs := context.proofs ++
           config.observationResults.toArray.filterMap (·.2.proof?) })
 
@@ -711,21 +715,136 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
     witnesses := i.witnesses.filter fun w =>
       (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
 
+/-- Resolve an atom once, independently of the relation or the source of the row.
+    Variables and existential witnesses may have only a selector term. -/
+def ContextView.atom? (v : ContextView) (id : String) : Option Expr := do
+  guard (v.data.atoms.any (·.id == id))
+  v.prov[id]? <|> (v.evidence.terms.find? (·.2 == id)).map Prod.fst
+
+private def equation? (env : Environment) (Γ : LocalContext) (x y : Expr) : Option Expr := do
+  let α ← (Kernel.check env Γ x).toOption
+  let .sort u ← (Kernel.check env Γ α).toOption | none
+  return mkApp3 (mkConst ``Eq [u]) α x y
+
+/-- Read a field, or apply a tabulated field to the input columns. -/
+private def fieldClaim? (env : Environment) (Γ : LocalContext) (field : Expr)
+    (args : Array Expr) : Option Expr := do
+  let call := mkAppN field args
+  if (Kernel.check env Γ call).toOption.any Expr.isProp then return call
+  equation? env Γ (mkAppN field args.pop) (← args.back?)
+
+/-- Read the actual columns in the final datum. Named predicates and functions
+    have a fixed Lean meaning per relation ID. Constructor and field names are
+    interpreted by the constructor declaration of the first column. -/
+def ContextView.claim? (v : ContextView) (env : Environment) (r : JsonRelation)
+    (t : JsonTuple) : Option Expr := do
+  guard (t.atoms.size == t.types.size && t.atoms.size == r.types.size)
+  let args ← t.atoms.mapM v.atom?
+  if let some p := v.evidence.meanings[r.id]? then
+    guard (p.looseBVarRange == args.size)
+    return p.instantiate args
+  let owner ← args[0]?
+  let ownerId ← t.atoms[0]?
+  let ty := (← v.data.atoms.find? (·.id == ownerId)).type
+  let Γ := v.context.scope
+  let rest := args.extract 1 args.size
+  if owner.isLambda && r.id == fieldRelationId ty "maps" then
+    return ← fieldClaim? env Γ owner rest
+  let .const name us := owner.getAppFn | none
+  if let some info := getMatcherInfoCore? env name then
+    let #[.lit (.natVal i), child] := rest | none
+    guard (r.id == "scrutinee" && i < info.numDiscrs)
+    return ← equation? env Γ (← owner.getAppArgs[info.getFirstDiscrPos + i]?) child
+  let some (.ctorInfo c) := env.find? name | none
+  let fields := owner.getAppArgs
+  guard (fields.size == c.numParams + c.numFields)
+  if r.id == constructorRelationId name.toString && rest.isEmpty then
+    return ← equation? env Γ owner (mkAppN (mkConst c.name us) fields)
+  guard (r.id == fieldRelationId ty r.name)
+  let names := ctorDataBinderNames c
+  let i ← (Array.range c.numFields).find? (fun i => fieldRelName (shortName name) names i == r.name)
+  fieldClaim? env Γ (← fields[c.numParams + i]?) rest
+
+def ContextView.rootClaim? (v : ContextView) (env : Environment) (subject : Expr) : Option Expr :=
+  v.atom? v.inspection.root >>= equation? env v.context.scope subject
+
+def ContextView.claims (v : ContextView) (env : Environment) (subject : Expr) :
+    Array (Option Expr) :=
+  #[v.rootClaim? env subject] ++
+    v.data.relations.flatMap fun r => r.tuples.map (v.claim? env r)
+
+/-- A fact can mention a variable or a call where the datum shows its known value.
+    Transport the proof across the equalities of the corresponding arguments. -/
+private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr) := do
+  if let some p ← provePredicate? ev q then return some p
+  let expanded ← zetaReduce q
+  unless expanded.equal q do
+    if let some p ← provePredicate? ev expanded then return some p
+  for (fact, proof) in ev.facts do
+    unless fact.getAppFn.equal q.getAppFn && fact.getAppNumArgs == q.getAppNumArgs do continue
+    let some p ← observing? (do
+      let mut eq ← mkEqRefl fact.getAppFn
+      for x in fact.getAppArgs, y in q.getAppArgs do
+        let arg ← if ← isDefEq x y then mkEqRefl x else do
+          let some h ← provePredicate? ev (← mkEq x y) | failure
+          pure h
+        eq ← mkCongr eq arg
+      mkEqMP eq proof) | continue
+    return some p
+  -- Finite predicate tables may compute by a Decidable instance.
+  unless q.hasFVar || q.hasMVar do return ← observing? (mkDecideProof q)
+  return none
+
+private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
+    MetaM (ExprStructMap Expr) := withoutModifyingState <| withNewMCtxDepth do
+  let mut proofs : ExprStructMap Expr := {}
+  for p in v.evidence.proofs do
+    proofs := proofs.insert ⟨← inferType p⟩ p
+  let mut prepared := none
+  for claim in claims do
+    let some q := claim | throwError "spytial: could not interpret a tuple in the datum"
+    if proofs.contains ⟨q⟩ then continue
+    if let some (_, x, y) := q.eq? then
+      if ← isDefEq x y then
+        proofs := proofs.insert ⟨q⟩ (← mkEqRefl x)
+        continue
+    let evidence ← match prepared with
+      | some ev => pure ev
+      | none => preparePredicateEvidence v.evidence
+    prepared := some evidence
+    let some p ← proveClaim? evidence q
+      | throwError "spytial: cannot justify the reported fact {q}"
+    proofs := proofs.insert ⟨q⟩ p
+  return proofs
+
+/-- Check the root and every output tuple against its interpretation in the original scope. -/
+def ContextView.check (v : ContextView) (env : Environment) (subject : Expr) : MetaM Unit := do
+  let claims := v.claims env subject
+  let proofs ← proveClaims v claims
+  let Γ := v.context.scope
+  let valid := fun q => proofs[(⟨q⟩ : ExprStructEq)]?.any fun p =>
+    !p.hasSorry && (Kernel.check env Γ p).toOption.any (Kernel.isDefEqGuarded env Γ q) &&
+      isProposition env Γ q
+  if claims.all (·.any valid) then return ()
+  else throw (.error .missing "spytial: the reported relationships do not check")
+
 /-- Build the datum from the supplied knowledge, including any requested observations. -/
-def contextView (subject : Expr) (context : InspectionContext) (cfg : WalkConfig)
+def contextView (env : Environment) (subject : Expr) (context : InspectionContext) (cfg : WalkConfig)
     (observations predicates : Array Expr) : MetaM ContextView := do
   let (data, prov, datum, inspection, evidence) ←
     relationalizeContextInspection context cfg observations (some subject)
   let (data, evidence) ←
     observePredicates ⟨datum, data, prov, evidence, inspection.root⟩ predicates
   let inspection := { inspection with term := (← ppExpr subject).pretty }
-  return { context, data, prov, datum, inspection, evidence }
+  let view : ContextView := { context, data, prov, datum, inspection, evidence }
+  unless evidence.usesCustom do view.check env subject
+  return view
 
 /-- Relationalize an inspected value using the facts reachable from that value. -/
-def relationalizeValue (subject : Expr) (i : InspectionContext) (cfg : WalkConfig)
+def relationalizeValue (env : Environment) (subject : Expr) (i : InspectionContext) (cfg : WalkConfig)
     (observations predicates : Array Expr) : MetaM ContextView := do
   let t ← contextTerms i cfg observations
-  contextView subject (i.withFacts (relevantFacts t).unattach) cfg observations predicates
+  contextView env subject (i.withFacts (relevantFacts t).unattach) cfg observations predicates
 
 end
 
@@ -736,8 +855,8 @@ public meta def inspectPreparedContext (subject : Expr) (context : InspectionCon
   if context.contradiction?.isSome then return ({ inconsistent := true }, none)
   withLCtx context.scope context.localInstances do
     let view ← if inspectionConfig.rootOnly && !(← isProp (← inferType subject)) then
-      relationalizeValue subject context walkConfig observations predicates
-    else contextView subject context walkConfig observations predicates
+      relationalizeValue (← getEnv) subject context walkConfig observations predicates
+    else contextView (← getEnv) subject context walkConfig observations predicates
     return ({ truncated := context.truncated }, some view)
 
 /-- Enrich the local context with standard proof-producing operations, then select and interpret

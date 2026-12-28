@@ -1,6 +1,7 @@
 module
 
 public import Lean
+meta import all Lean.Meta.WrapInstance
 meta import Lean.Elab.Tactic.Omega
 public meta import SpytialLean.RelationalizerCore
 public meta import SpytialLean.TypeShape
@@ -38,12 +39,19 @@ public meta inductive IdentityRoute where
     Symbolic variables and custom roots are tracked separately in selector terms. -/
 public meta abbrev Provenance := Std.HashMap String Expr
 
+/-- Each named relation has one Lean proposition, with a loose variable for each
+    column in order. Parameters which do not occupy columns remain fixed. -/
+public meta abbrev RelationMeanings := Std.HashMap String Expr
+
 /-- Lean interpretation of the represented atoms. Proofs include retained
     context facts and checked observation equations, never facts reconstructed
     from display labels. Entries without a corresponding atom are ignored. -/
 public meta structure SelectorEvidence where
   terms : Array (Expr × String) := #[]
   proofs : Array Expr := #[]
+  meanings : RelationMeanings := {}
+  /-- User-written relationalizers can assign arbitrary meanings to their own rows. -/
+  usesCustom : Bool := false
   deriving Inhabited
 
 /-- One emitted tuple, identified independently of display labels. -/
@@ -96,6 +104,7 @@ public meta structure WalkState where
   eqvGroups : ExprStructMap (Array (Expr × String)) := {}
   eqvSeen : ExprStructMap String := {}
   provenance : Provenance := {}
+  meanings : RelationMeanings := {}
   /-- One observation input per represented atom, including symbolic holes and
       custom roots. The first term for a merged atom is retained. -/
   observationTerms : Array (Expr × String) := #[]
@@ -894,6 +903,34 @@ public meta def headRelationId (head : Expr) (types : Array String) : MetaM Stri
     | _ => pure #["expr", toString head]
   return "lean:head:" ++ (toJson (identity ++ types)).compress
 
+/-- The same head and column types can describe different predicates. Compare
+    their applications, including the parameters the data columns leave out. -/
+public meta def relationIdFor (meanings : RelationMeanings) (base : String)
+    (claim : Expr) : String × RelationMeanings := Id.run do
+  let mut id := base
+  for i in [:meanings.size] do
+    let some old := meanings[id]? | break
+    if old.equal claim then return (id, meanings)
+    id := s!"{base}:{i + 1}"
+  return (id, meanings.insert id claim)
+
+/-- A function's last column is its result. A predicate has only input columns. -/
+public meta def applicationRelationId (app : Expr) (types : Array String)
+    (isFunction : Bool) : StateT WalkState MetaM String := do
+  let base ← headRelationId app.getAppFn types
+  let columns ← dataArgumentIndexesOf app
+  let mut args := app.getAppArgs
+  for i in [:columns.size] do
+    args := args.set! columns[i]! (mkBVar i)
+  let claim := mkAppN app.getAppFn args
+  let claim ← if isFunction then do
+      let type ← inferType app
+      pure (mkApp3 (mkConst ``Eq [← getLevel type]) type claim (mkBVar columns.size))
+    else pure claim
+  let (id, meanings) := relationIdFor (← get).meanings base claim
+  modify fun s => { s with meanings }
+  return id
+
 /-- Allocate a neutral label for an unknown application result. Its incoming
     relations already record where the value came from, so the label should
     identify the atom without privileging one provenance path. -/
@@ -1546,7 +1583,7 @@ private meta def emitFunctionGraph? (cfg : WalkConfig)
   ids := ids.push atomId
   types := types.push typeName
   let tuple : JsonTuple := { atoms := ids, types }
-  let relationId ← headRelationId e.getAppFn types
+  let relationId ← applicationRelationId e types true
   modify fun state =>
     let state := state.addTuple relName types tuple relationId
     if cfg.recordFactTargets then state.rememberTuple e relationId ids else state
@@ -1587,7 +1624,7 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   let resultId ← recurse nested result.expr
   ids := ids.push resultId
   types := types.push (← sigOfType (← inferType e))
-  let relationId ← headRelationId e.getAppFn types
+  let relationId ← applicationRelationId e types true
   addComputedTuple relationId relation types ids
   modify fun state =>
     let state := if cfg.recordFactTargets then
@@ -1783,6 +1820,11 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
       else if let some tyConst := (← typeHead? ty).filter (isStructure env) then
         let fields := getStructureFields env tyConst
         let ctor := (← getConstInfoInduct tyConst).ctors.head!
+        -- The constructor consists of the projections, even when the expression
+        -- producing this structure is opaque. Structure eta identifies the two.
+        if cfg.recordSelectorTerms then
+          if let some value ← etaStructExpand? e then
+            modify fun s => { s with provenance := s.provenance.insert atomId value }
         emitStructure recurse atomId typeName (.ctor (shortName ctor) ctor.toString)
           (label := typeName) <|
           fields.toList.map fun fieldName => do
@@ -1907,7 +1949,7 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
     types := types.push (← sigOfType (← inferType argument))
   let resultType := ← sigOfType (← inferType result)
   types := types.push resultType
-  let relationId ← headRelationId source.getAppFn types
+  let relationId ← applicationRelationId source types true
   let reducedResult ← match cfg.observationResults[(⟨result⟩ : ExprStructEq)]? with
     | some normalized => pure normalized.expr
     | none => pure result
@@ -1979,6 +2021,7 @@ public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := 
       return root
     return (⟨root, state.toDataInstance⟩, state.provenance, {
       terms := state.selectorTerms
+      meanings := state.meanings
       proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Walk an expression and produce a complete data instance, keeping the

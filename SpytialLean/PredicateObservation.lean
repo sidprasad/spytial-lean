@@ -36,17 +36,37 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
     if proof.hasMVar then return none
     return some (← checkPredicateProof claim proof)
 
+/-- Keep short names for unambiguous predicates. When the same predicate is
+    used with different relation parameters, show which one each row belongs to. -/
+private meta def distinguishPredicates (data : JsonDataInstance)
+    (meanings : RelationMeanings) : MetaM JsonDataInstance := do
+  if meanings.size < 2 then return data
+  let applications := meanings.toArray
+  let relations ← data.relations.mapM fun r => do
+    let some p := meanings[r.id]? | return r
+    if p.isAppOf ``Eq || !applications.any (fun (id, other) =>
+        id != r.id && other.getAppFn.equal p.getAppFn) then return r
+    let pred := p.getBoundedAppFn r.types.size
+    if pred.hasLooseBVars then return r
+    for arg in pred.getAppArgs do
+      let type ← inferType arg
+      if type.isForall && type.getForallBody.isProp then
+        return { r with name := ← predicateObservationName pred }
+    return r
+  return { data with relations }
+
 /-- Observe proof-backed membership over a fixed set of represented atoms.
 Missing proofs leave tuples absent. Constructor search uses the retained
 evidence, so an omitted local hypothesis cannot leak back into the picture. -/
 public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
     MetaM (JsonDataInstance × SelectorEvidence) := do
-  if predicates.isEmpty then return (ctx.di, ctx.evidence)
+  if predicates.isEmpty then
+    return (← distinguishPredicates ctx.di ctx.evidence.meanings, ctx.evidence)
   withoutModifyingState <| withNewMCtxDepth do
     let prepared ← preparePredicateEvidence ctx.evidence
     let mut data := ctx.di
     let mut evidence := ctx.evidence
-    for (predicate, index) in predicates.zipIdx do
+    for predicate in predicates do
       let kind ← classifyLeanRel predicate
       unless kind.shape matches .pred true do
         throwError "predicate observation expects a proposition, got {← inferType predicate}"
@@ -54,13 +74,13 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let types ← kind.domains.mapM sigOfType
       let name ← predicateObservationName predicate
       let headId ← headRelationId predicate.getAppFn types
-      let captures ← dataArgsOf predicate
-      -- Captures with the same pretty-printed name can be different local declarations.
-      let id := if captures.isEmpty then headId else s!"{headId}:observed:{index}:{name}"
+      let claim := mkAppN predicate ((Array.range columns.size).map mkBVar)
+      let (id, meanings) := relationIdFor evidence.meanings headId claim
+      evidence := { evidence with meanings }
       let existing := data.relations.findIdx? (·.id == id)
-      let relation : JsonRelation := match existing with
-        | some i => { data.relations[i]! with name }
-        | none => { id, name, types, tuples := #[] }
+      -- Ask about this predicate even if the input already contains a row with
+      -- these IDs. A tuple is never evidence for itself.
+      let relation : JsonRelation := { id, name, types, tuples := #[] }
       let points := columns.foldl (fun n column => n * column.size) 1
       if points > 4096 then
         throwError "observing {name} would query {points} tuples; the limit is 4096"
@@ -81,6 +101,6 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       data := { data with relations := match existing with
         | some index => data.relations.set! index observed
         | none => data.relations.push observed }
-    return (data, evidence)
+    return (← distinguishPredicates data evidence.meanings, evidence)
 
 end SpytialLean
