@@ -399,19 +399,16 @@ private meta structure InspectionPayload where
   props : Json
   propositions : Array Expr
 
-/-- Prepare and inspect the local context, then build the widget payload. -/
-private meta def preparedContextProps? (subject : Expr) (prepared : InspectionContext)
-    (ops? : Option (Array (TSyntax `spytial_op)) := none)
-    (walkConfig : WalkConfig := {}) (config : InspectionConfig := contextConfig)
-    (observations predicates : Array Expr := #[]) :
-    TermElabM (Option InspectionPayload × ContextViewStatus) := do
-  let (status, view?) ← inspectPreparedContext subject prepared walkConfig config observations predicates
-  let some view := view? | return (none, status)
+/-- Build the widget payload from the instance returned by inspection. -/
+private meta def contextProps (subject : Expr) (view : ContextView)
+    (ops? : Option (Array (TSyntax `spytial_op))) (config : InspectionConfig)
+    (observations predicates : Array Expr) : TermElabM InspectionPayload := do
   let spec? ← match ops? with
     | some ops => do
       let scope ← scopeForContext view.context (← scopeForExpr subject) observations
-      let scope := if observations.isEmpty && predicates.isEmpty then scope
-        else scopeWithObservedData scope view.data
+      -- Even without explicit observations, two instances of a predicate
+      -- can have different names once their fixed parameters are visible.
+      let scope := scopeWithObservedData scope view.data
       some <$> elabUseSiteOps subject ops (some scope)
     | none => lookupTypeSpec subject
   -- Both selector styles range over this datum. Lean predicates retain the
@@ -449,10 +446,11 @@ private meta def preparedContextProps? (subject : Expr) (prepared : InspectionCo
     |>.setObjVal! "identities" (toJson identities)
     |>.setObjVal! "localContext" (toJson context)
     |>.setObjVal! "observations" (toJson ((← observations.mapM fun e =>
-        return (← ppExpr e.getAppFn).pretty) ++ (← predicates.mapM fun p => liftM (predicateObservationName p))))
+        return (← ppExpr e.getAppFn).pretty) ++ (← predicates.mapM fun p =>
+          liftM (predicateObservationName p view.evidence.meanings))))
   let propositions ← withLCtx view.context.scope view.context.localInstances do
     view.context.proofs.mapM fun proof => do instantiateMVars (← inferType proof)
-  return (some { props, propositions }, status)
+  return { props, propositions }
 
 /-- Programmatic entry point for inspecting a term in its current local context. -/
 public meta def spytialInContextProps (subject : Expr)
@@ -461,9 +459,9 @@ public meta def spytialInContextProps (subject : Expr)
     (observations predicates : Array Expr := #[]) :
     TermElabM (Json × ContextViewStatus) := do
   let config := { contextConfig with hypotheses }
-  let (payload?, status) ← preparedContextProps? subject (← prepareInspectionContext subject config)
-    ops? walkConfig config observations predicates
-  let some payload := payload? | throwError "spytial: inconsistent context"
+  let (status, some view) ← inspectInContext subject walkConfig config observations predicates
+    | throwError "spytial: inconsistent context"
+  let payload ← contextProps subject view ops? config observations predicates
   return (payload.props, status)
 
 /-- Print the original inspection with one additional evidence clause, keeping its
@@ -493,8 +491,10 @@ private meta def contradictionPayload (subject : Expr) (stx : Syntax) (report : 
     -- A layout may refer to a relation that disappears when its evidence is omitted.
     -- Keep a failed replay local to that command; other previews may still render.
     let entry ← try
-      let (some payload, status) ← preparedContextProps? subject preview.context
-        (optionalOps stx[4]) {} preview.config observations predicates | unreachable!
+      let (status, some view) ← inspectPreparedContext subject preview.context {}
+        preview.config observations predicates | unreachable!
+      let payload ← contextProps subject view (optionalOps stx[4]) preview.config
+        observations predicates
       pure <| Json.mkObj [("command", toJson command), ("view", payload.props),
         ("truncated", toJson status.truncated)]
     catch ex =>
@@ -509,17 +509,18 @@ private meta def inspectionPointProps (subject : Expr) (stx : Syntax) :
     TermElabM (Option InspectionPayload) := do
   let observers ← resolveObservations stx[2]
   let config ← resolveContextConfig stx[3]
-  let prepared ← prepareInspectionContext subject config
-  if let some proof := prepared.contradiction? then
+  let (status, view?) ← inspectInContext subject {} config observers.functions observers.predicates
+  if let some proof := status.contradiction? then
     let report ← inspectCounterfactuals subject config proof
     let payload ← contradictionPayload subject stx report observers.functions observers.predicates
     logWarning "spytial: inconsistent context; see the inspection for conflicts and counterfactuals"
     return some payload
-  let (props?, status) ← preparedContextProps? subject prepared (optionalOps stx[4]) {}
-    config observers.functions observers.predicates
+  let some view := view? | return none
+  let payload ← contextProps subject view (optionalOps stx[4]) config
+    observers.functions observers.predicates
   if status.truncated then
     logWarning "spytial: context preparation reached a limit; the diagram may be incomplete"
-  return props?
+  return some payload
 
 private meta def saveInspectionPoint (invocation : Syntax) (payload : InspectionPayload)
     (scope : String) (branch : Name := .anonymous) : CoreM Unit := do

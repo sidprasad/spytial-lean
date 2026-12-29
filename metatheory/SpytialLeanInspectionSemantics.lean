@@ -5,10 +5,13 @@ public meta import SpytialLeanInspectionSemantics.Inspection
 /-!
 # Inspection, relationalization and reconstruction
 
-[Inspection.lean](SpytialLeanInspectionSemantics/Inspection.lean) proves two properties
-of the Lean implementation. Given an open term, `inspect_sound` tells us why we can
-believe the facts we learned. Given the inspected value and those facts,
-`relationalize_relevant` tells us why each fact we kept belongs in the datum.
+[Inspection.lean](SpytialLeanInspectionSemantics/Inspection.lean) proves `datum_sound`
+about the built-in inspection of a term in context. Give each term its value under any
+one assignment satisfying the hypotheses. The root represents the inspected value and
+every relationship in the final instance holds of these very values.
+
+`inspect_sound` justifies the facts collected before relationalization.
+`relationalize_relevant` explains why a retained fact belongs in this inspection.
 
 ## Reconstruction of literal and inductive values
 

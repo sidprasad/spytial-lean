@@ -2,6 +2,7 @@ module
 
 public meta import SpytialLean.Context
 public meta import SpytialLean.Relationalizer
+public meta import SpytialLean.ReifyCore
 public meta import SpytialLean.PredicateObservation
 public meta import SpytialLean.SelectorElab
 
@@ -25,11 +26,13 @@ private meta def negated? : Expr → Option Expr
   | _ => none
 
 /-- The relation and data arguments of a proposition that contributes a tuple.
-    `head` retains declaration/free-variable identity even when two heads share a display name. -/
+    `application` retains the parameters that do not appear as columns. -/
 public meta structure PropTupleShape where
   relation : String
-  head : Expr
+  application : Expr
   arguments : Array Expr
+
+public meta def PropTupleShape.head (s : PropTupleShape) : Expr := s.application.getAppFn
 
 /-- The positive relation represented by a known proposition. Equations with a
     named application become function-graph tuples. Negative and disjunctive
@@ -38,15 +41,17 @@ public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleSh
   unless ← isProp proposition do return none
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
-    if let some (name, args) ← graphSide? domain then
-      return some { relation := name, head := domain.getAppFn, arguments := args.push result }
-    if let some (name, args) ← graphSide? result then
-      return some { relation := name, head := result.getAppFn, arguments := args.push domain }
+    -- A numeral in a retained equality is a value, including at a dependent index.
+    let side := fun (e : Expr) => if e.isAppOf ``OfNat.ofNat then pure none else graphSide? e
+    if let some (name, args) ← side domain then
+      return some { relation := name, application := domain, arguments := args.push result }
+    if let some (name, args) ← side result then
+      return some { relation := name, application := result, arguments := args.push domain }
   if (negated? proposition).isSome then return none
   let some name ← propRelName? proposition.getAppFn | return none
   let args ← dataArgsOf proposition
   if args.isEmpty then return none
-  return some { relation := name, head := proposition.getAppFn, arguments := args }
+  return some { relation := name, application := proposition, arguments := args }
 
 /-- An equality that supplies visible structure for a local variable. An
     equation involving a named application remains a relation instead. -/
@@ -136,7 +141,7 @@ private meta def atomForRefinedLocal? (fvarId : FVarId)
     Atom ids, relations, and provenance are unchanged. -/
 private meta def labelRefinedLocals (selected : Expr) (rootId : String)
     (refinements : Std.HashMap FVarId Expr) (state : WalkState) : MetaM WalkState := do
-  let mut labels : Std.HashMap String String := {}
+  let mut labels : Std.HashMap String (String × Expr) := {}
   let mut generatedRenames : Std.HashMap String String := {}
   for declaration in ← getLCtx do
     if declaration.isImplementationDetail || !refinements.contains declaration.fvarId then
@@ -147,20 +152,30 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
       if ← isPrimitiveLabelType declaration.type then
         unless state.generatedAtoms.contains atomId do continue
         let some atom := state.atoms.find? (·.id == atomId) | continue
-        generatedRenames := generatedRenames.insert atom.label (toString userName)
-      labels := labels.insert atomId (toString userName)
+        -- Only placeholder tokens stand for other atoms in generated expressions.
+        if state.generatedLabels.contains atom.label then
+          generatedRenames := generatedRenames.insert atom.label (toString userName)
+      labels := labels.insert atomId (toString userName, declaration.toExpr)
   if let .fvar fvarId := selected then
     let declaration ← fvarId.getDecl
     if !declaration.isImplementationDetail && !(← isPrimitiveLabelType declaration.type) then
       let userName := declaration.userName
       if !userName.isAnonymous && !userName.hasMacroScopes then
-        labels := labels.insert rootId (toString userName)
-  return { state with atoms := state.atoms.map fun atom =>
-    let rewritten := generatedRenames.toArray.foldl
-      (fun label (generated, contextual) => label.replace generated contextual) atom.label
+        labels := labels.insert rootId (toString userName, selected)
+  -- For a bare local, interpret the atom by the variable we actually name.
+  -- All uses of the atom will have to check with this choice of representative.
+  let locals := labels.toArray.filterMap fun (id, _, term) => do
+    guard ((← state.selectorTermIndex[id]?)[0]?.any (·.isFVar))
+    return (term, id)
+  let selectorTerms := locals ++ state.selectorTerms.filter (!locals.contains ·)
+  return { state with selectorTerms, atoms := state.atoms.map fun atom =>
     match labels[atom.id]? with
-    | some label => { atom with label }
-    | none => { atom with label := rewritten } }
+    | some (label, _) => { atom with label }
+    | none =>
+      if !state.generatedAtoms.contains atom.id then atom else
+        let label := generatedRenames.toArray.foldl
+          (fun text (token, name) => text.replace token name) atom.label
+        { atom with label } }
 
 private meta def contextArgument (cfg : WalkConfig) (argument : Expr) :
     MetaM Expr :=
@@ -229,17 +244,17 @@ private meta def walkFact (cfg : WalkConfig)
   let rawArguments := shape.arguments
   let rawTypes ← rawArguments.mapM fun argument => do
     sigOfType (← inferType argument)
-  let relationId ← headRelationId shape.head rawTypes
+  let relationId ← applicationRelationId shape.application rawTypes
+    (!shape.application.equal proposition)
   -- A checked equation about an observed application names the same output as its
   -- observation. Reuse that result by source expression, rather than walking an
   -- equivalent RHS (e.g. `h + 1` reduced to `Nat.succ h`) into a second value.
   let observedResult? ← do
-    if !cfg.observations.any (fun observation => observation.getAppFn.equal shape.head) then
+    if !cfg.observations.any (fun o => o.getAppFn.equal shape.head) then
       pure none
     else
-      let some (_, lhs, rhs) := proposition.eq? | pure none
-      let source := if lhs.getAppFn.equal shape.head then lhs else rhs
-      let source ← contextArgument cfg source
+      let some _ := proposition.eq? | pure none
+      let source ← contextArgument cfg shape.application
       pure (← get).applicationAtoms[(⟨source⟩ : ExprStructEq)]?
   let mut anchors := initialAnchors
   let mut atomIds := #[]
@@ -283,10 +298,21 @@ private meta def contextWalkConfig (context : InspectionContext) (baseConfig : W
   for (variableId, value) in ← definitionalRefinements do
     unless refinements.contains variableId do
       refinements := refinements.insert variableId value
+  let mut terms := collectFVars {} context.root
   for fact in context.proofs do
-    if let some (variableId, value) ← refinementOf? (← displayedProposition fact) then
+    let p ← displayedProposition fact
+    terms := collectFVars terms p
+    if let some (variableId, value) ← refinementOf? p then
       unless refinements.contains variableId do
         refinements := refinements.insert variableId value
+  -- Keep an index and its equality when a represented term's type depends on it.
+  -- Substituting the index alone would leave that term at the old type.
+  unless refinements.isEmpty do
+    let mut indices : CollectFVars.State := {}
+    for id in terms.fvarIds do
+      indices := collectFVars indices (← id.getDecl).type
+    for index in (← indices.addDependencies).fvarIds do
+      if (← index.getDecl).value?.isNone then refinements := refinements.erase index
   let candidateRefinements := refinements
   for (variableId, _) in candidateRefinements.toArray do
     if refinementIsCyclic candidateRefinements variableId then
@@ -497,7 +523,10 @@ private meta def relationalizeContextInspection (context : InspectionContext)
     return (state.toDataInstance, state.provenance,
       substituteKnown refinements 8 context.root, inspection, {
         terms := state.selectorTerms
-        proofs := context.proofs ++
+        meanings := state.meanings
+        tables := state.tables
+        usesCustom := !state.customSeen.isEmpty
+        proofs := context.proofs ++ state.tableProofs ++
           config.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Translate context knowledge, preserving the original data/provenance API. -/
@@ -516,8 +545,11 @@ public meta def relationalizeContext (context : InspectionContext)
 /-- The status Spytial needs in addition to a successful relational payload. -/
 public meta structure ContextViewStatus where
   truncated : Bool := false
-  inconsistent : Bool := false
+  contradiction? : Option Expr := none
   deriving Inhabited
+
+public meta def ContextViewStatus.inconsistent (status : ContextViewStatus) : Bool :=
+  status.contradiction?.isSome
 
 /-- A prepared context together with its relational inspection. -/
 public meta structure ContextView where
@@ -711,6 +743,199 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
     witnesses := i.witnesses.filter fun w =>
       (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
 
+/-- What the atoms and relation symbols stand for in Lean. An atom has one term
+    throughout the instance. Reading a tuple is independent of the proof search. -/
+structure Interpretation where
+  term : String → Option Expr
+  relations : RelationMeanings
+  tables : FieldTables
+
+@[expose] def ContextView.rooted (v : ContextView) : RootedJsonDataInstance :=
+  ⟨v.inspection.root, v.data⟩
+
+/-- Read literal values from the returned instance using the same decoders as
+    `reify`. Other atoms can carry symbolic labels, including names of locals. -/
+@[expose] def RootedJsonDataInstance.literal? (I : RootedJsonDataInstance) (a : JsonAtom) :
+    Option Expr :=
+  let d := { I with root := a.id }
+  match a.type with
+  | "Nat" => (reify (α := Nat) d).toOption.map mkRawNatLit
+  | "String" => (reify (α := String) d).toOption.map mkStrLit
+  | _ => none
+
+/-- A bare variable must carry its actual local name. -/
+@[expose] def JsonAtom.namesLocal (a : JsonAtom) (Γ : LocalContext) : Expr → Bool
+  | .fvar id => (Γ.find? id).any fun d => a.label == hypLabel d.userName
+  | _ => true
+
+@[expose] def ContextView.interpretation (v : ContextView) : Interpretation where
+  term id := v.prov[id]? <|> (v.evidence.terms.find? (·.2 == id)).map Prod.fst
+  relations := v.evidence.meanings
+  tables := v.evidence.tables
+
+/-- The records that stand for named Lean applications. -/
+@[expose] def Interpretation.named (ι : Interpretation) (I : RootedJsonDataInstance) :
+    Array (JsonRelation × RelationDecl) :=
+  I.data.relations.filterMap fun r => ι.relations[r.id]?.map (r, ·)
+
+/-- Recover the type tags and selectors from Lean. Only the IDs are inputs. -/
+def Interpretation.vocabulary (ι : Interpretation) (env : Environment) (Γ : LocalContext)
+    (I : RootedJsonDataInstance) : MetaM (Array String × Array String) :=
+  withEnv env <| withLCtx' Γ do
+    let types ← I.data.atoms.mapM fun a => do
+      let some t := ι.term a.id | throwError "spytial: unknown atom {a.id}"
+      sigOfType (← inferType t)
+    let names ← (ι.named I).mapM fun (_, decl) => decl.selector ι.relations
+    return (types, names)
+
+@[expose] def Interpretation.atom? (ι : Interpretation) (I : RootedJsonDataInstance) (id : String)
+    (type? : Option String := none) : Option Expr := do
+  let atom ← (I.data.atom id).toOption
+  guard (type?.all (· == atom.type))
+  ι.term id
+
+@[expose] def Interpretation.equation? (env : Environment) (Γ : LocalContext)
+    (x y : Expr) : Option Expr := do
+  let α ← (Kernel.check env Γ x).toOption
+  let sort ← (Kernel.check env Γ α).toOption
+  let .sort u ← (Kernel.whnf env Γ sort).toOption | none
+  return mkApp3 (mkConst ``Eq [u]) α x y
+
+/-- Resolve the actual tuple in order. A missing endpoint invalidates the whole tuple. -/
+@[expose] def Interpretation.columns? (ι : Interpretation) (I : RootedJsonDataInstance)
+    (row : JsonTuple) : Option (Array Expr) := do
+  guard (row.atoms.size == row.types.size)
+  (row.atoms.zip row.types).mapM fun (id, ty) => ι.atom? I id (some ty)
+
+/-- A predicate consumes all columns. The graph of a function reserves the last
+    column for its result. Neither the proofs nor the target value choose the operation. -/
+@[expose] def RelationDecl.apply? (decl : RelationDecl) (env : Environment) (Γ : LocalContext)
+    (args : Array Expr) : Option Expr := do
+  let mut app := decl.head
+  let mut i := 0
+  for arg in decl.arguments do
+    match arg with
+    | some fixed => app := mkApp app fixed
+    | none =>
+      app := mkApp app (← args[i]?)
+      i := i + 1
+  match decl.kind with
+  | .prop => guard (args.size == i); return app
+  | .data => guard (args.size == i + 1); Interpretation.equation? env Γ app (← args[i]?)
+
+/-- Read a relation at the supplied terms. Named applications refer to their Lean
+    declaration. Constructor and field names refer to the first term's constructor. -/
+@[expose] def Interpretation.relationship? (ι : Interpretation) (env : Environment)
+    (Γ : LocalContext) (r : JsonRelation) (row : JsonTuple) (args : Array Expr) : Option Expr := do
+  if let some decl := ι.relations[r.id]? then
+    guard (row.types == r.types && r.types == decl.types && r.id == (← decl.id? env Γ))
+    return ← decl.apply? env Γ args
+  let owner ← args[0]?
+  let ownerId ← row.atoms[0]?
+  let ty ← row.types[0]?
+  let rest := args.extract 1 args.size
+  -- Decide how to read the field before looking at its target. An ordinary
+  -- field always asserts equality, even if its value is itself a predicate.
+  let table := ι.tables[(ownerId, r.id)]?
+  let fieldClaim := fun (field : Expr) => do
+    let some (arity, kind) := table | do
+      let #[child] := rest | none
+      Interpretation.equation? env Γ field child
+    guard (args.size == arity)
+    match kind with
+    | .prop => return mkAppN field rest
+    | .data => Interpretation.equation? env Γ (mkAppN field rest.pop) (← rest.back?)
+  if owner.isLambda && r.id == fieldRelationId ty "maps" then
+    guard (r.name == "maps" && table.isSome)
+    return ← fieldClaim owner
+  let .const name us := owner.getAppFn | none
+  if let some info := getMatcherInfoCore? env name then
+    let #[.lit (.natVal i), child] := rest | none
+    guard (r.id == "scrutinee" && r.name == "scrutinee" && i < info.numDiscrs)
+    return ← Interpretation.equation? env Γ (← owner.getAppArgs[info.getFirstDiscrPos + i]?) child
+  let some (.ctorInfo c) := env.find? name | none
+  let fields := owner.getAppArgs
+  guard (fields.size == c.numParams + c.numFields)
+  if r.id == constructorRelationId name.toString && rest.isEmpty then
+    guard (r.name == constructorRelationName ty (shortName name))
+    return ← Interpretation.equation? env Γ owner (mkAppN (mkConst c.name us) fields)
+  guard (r.id == fieldRelationId ty r.name)
+  let names := ctorDataBinderNames c
+  let i ← (Array.range c.numFields).find? (fun i => fieldRelName (shortName name) names i == r.name)
+  fieldClaim (← fields[c.numParams + i]?)
+
+def Interpretation.claims (ι : Interpretation) (env : Environment) (Γ : LocalContext)
+    (subject : Expr) (I : RootedJsonDataInstance) : Array (Option Expr) :=
+  #[ι.atom? I I.root >>= Interpretation.equation? env Γ subject] ++
+    I.data.relations.flatMap fun r => r.tuples.map fun row =>
+      ι.columns? I row >>= ι.relationship? env Γ r row
+
+/-- A fact can mention a variable or a call where the datum shows its known value.
+    Transport the proof across the equalities of the corresponding arguments. -/
+private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr) := do
+  if let some p ← provePredicate? ev q then return some p
+  let expanded ← zetaReduce q
+  unless expanded.equal q do
+    if let some p ← provePredicate? ev expanded then return some p
+  for (fact, proof) in ev.facts do
+    unless fact.getAppFn.equal q.getAppFn && fact.getAppNumArgs == q.getAppNumArgs do continue
+    let some p ← observing? (do
+      let mut eq ← mkEqRefl fact.getAppFn
+      for x in fact.getAppArgs, y in q.getAppArgs do
+        let arg ← if ← isDefEq x y then mkEqRefl x else do
+          let some h ← provePredicate? ev (← mkEq x y) | failure
+          pure h
+        eq ← mkCongr eq arg
+      mkEqMP eq proof) | continue
+    return some p
+  -- Finite predicate tables may compute by a Decidable instance.
+  unless q.hasFVar || q.hasMVar do return ← observing? (mkDecideProof q)
+  return none
+
+private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
+    MetaM (ExprStructMap Expr) := withoutModifyingState <| withNewMCtxDepth do
+  let mut proofs : ExprStructMap Expr := {}
+  for p in v.evidence.proofs do
+    proofs := proofs.insert ⟨← inferType p⟩ p
+  let mut prepared := none
+  for claim in claims do
+    let some q := claim | throwError "spytial: could not interpret the root or a tuple in the datum"
+    if proofs.contains ⟨q⟩ then continue
+    if let some (_, x, y) := q.eq? then
+      if ← isDefEq x y then
+        proofs := proofs.insert ⟨q⟩ (← mkEqRefl x)
+        continue
+    let evidence ← match prepared with
+      | some ev => pure ev
+      | none => preparePredicateEvidence v.evidence
+    prepared := some evidence
+    let some p ← proveClaim? evidence q
+      | throwError "spytial: cannot justify the reported fact {q}"
+    proofs := proofs.insert ⟨q⟩ p
+  return proofs
+
+/-- Check universal closures in the original environment. A context variable becomes
+    a parameter and a local definition stays a let. A `have` is a hypothesis. Its
+    original proof may refer to declarations that the user has since cleared. -/
+def ContextView.check (v : ContextView) (env : Environment) (Γ : LocalContext)
+    (subject : Expr) : MetaM Unit := do
+  let claims := v.interpretation.claims env Γ subject v.rooted
+  let names ← v.interpretation.vocabulary env Γ v.rooted
+  let proofs ← withLCtx Γ v.context.localInstances (proveClaims v claims)
+  let xs := Γ.getFVars
+  let valid := fun q => proofs[(⟨q⟩ : ExprStructEq)]?.any fun p =>
+    let statement := Γ.mkForall xs q (generalizeNondepLet := true)
+    let proof := Γ.mkLambda xs p (generalizeNondepLet := true)
+    !proof.hasSorry && (Kernel.check env {} proof).toOption.any
+      (Kernel.isDefEqGuarded env {} statement) && isProposition env {} statement
+  let denotes := fun (a : JsonAtom) => (v.interpretation.atom? v.rooted a.id).any fun t =>
+    let literal := v.rooted.literal? a
+    !t.hasSorry && a.namesLocal Γ t && (Kernel.check env Γ t).toOption.isSome &&
+      (!t.isLit || literal.isSome) && literal.all (Kernel.isDefEqGuarded env Γ t)
+  let reported := (v.data.atoms.map (·.type), (v.interpretation.named v.rooted).map (·.1.name))
+  if names == reported && v.data.atoms.all denotes && claims.all (·.any valid) then return ()
+  else throw (.error .missing "spytial: the reported datum does not check")
+
 /-- Build the datum from the supplied knowledge, including any requested observations. -/
 def contextView (subject : Expr) (context : InspectionContext) (cfg : WalkConfig)
     (observations predicates : Array Expr) : MetaM ContextView := do
@@ -727,26 +952,42 @@ def relationalizeValue (subject : Expr) (i : InspectionContext) (cfg : WalkConfi
   let t ← contextTerms i cfg observations
   contextView subject (i.withFacts (relevantFacts t).unattach) cfg observations predicates
 
+/-- Finish a normal inspection or a replay. Validate the final instance only after
+    both function and predicate observations have contributed their tuples. -/
+def inspectPreparedAt (env : Environment) (Γ : LocalContext) (subject : Expr)
+    (context : InspectionContext) (walk : WalkConfig) (cfg : InspectionConfig)
+    (obs preds : Array Expr) :
+    MetaM (ContextViewStatus × Option ContextView) := do
+  if let some proof := context.contradiction? then
+    return ({ contradiction? := some proof }, none)
+  let view ← withLCtx context.scope context.localInstances do
+    if cfg.rootOnly && !(← isProp (← inferType subject)) then
+      relationalizeValue subject context walk obs preds
+    else contextView subject context walk obs preds
+  unless view.evidence.usesCustom do view.check env Γ subject
+  return ({ truncated := context.truncated }, some view)
+
+/-- Run the built-in inspection from the original Lean inputs to the relational instance. -/
+def inspectAt (env : Environment) (Γ : LocalContext) (subject : Expr) (walk : WalkConfig)
+    (cfg : InspectionConfig) (obs preds : Array Expr) :
+    MetaM (ContextViewStatus × Option ContextView) := do
+  let context ← inspect env Γ subject cfg
+  inspectPreparedAt env Γ subject context walk cfg obs preds
+
 end
 
-/-- Project and draw already prepared evidence, including on a counterfactual replay. -/
+/-- Inspect a previously prepared context, including a counterfactual replay. -/
 public meta def inspectPreparedContext (subject : Expr) (context : InspectionContext)
-    (walkConfig : WalkConfig) (inspectionConfig : InspectionConfig) (observations predicates : Array Expr) :
+    (walk : WalkConfig) (cfg : InspectionConfig) (obs preds : Array Expr) :
     MetaM (ContextViewStatus × Option ContextView) := do
-  if context.contradiction?.isSome then return ({ inconsistent := true }, none)
-  withLCtx context.scope context.localInstances do
-    let view ← if inspectionConfig.rootOnly && !(← isProp (← inferType subject)) then
-      relationalizeValue subject context walkConfig observations predicates
-    else contextView subject context walkConfig observations predicates
-    return ({ truncated := context.truncated }, some view)
+  inspectPreparedAt (← getEnv) context.scope subject context walk cfg obs preds
 
-/-- Enrich the local context with standard proof-producing operations, then select and interpret
-    the evidence relevant to this inspection. The caller's proof state is unchanged. -/
+/-- Inspect the term in the current local context. The caller's proof state is unchanged. -/
 public meta def inspectInContext (subject : Expr) (walkConfig : WalkConfig := {})
     (inspectionConfig : InspectionConfig := {}) (observations predicates : Array Expr := #[]) :
     MetaM (ContextViewStatus × Option ContextView) := do
-  let context ← prepareInspectionContext subject inspectionConfig
-  inspectPreparedContext subject context walkConfig inspectionConfig observations predicates
+  inspectAt (← getEnv) (← instantiateLCtxMVars (← getLCtx)) (← instantiateMVars subject)
+    walkConfig inspectionConfig observations predicates
 
 private meta def isWitnessTerm (context : InspectionContext) (expression : Expr) : Bool :=
   context.witnesses.any fun witness => witness.equal expression

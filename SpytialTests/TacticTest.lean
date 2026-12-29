@@ -235,7 +235,7 @@ info: {"relations":
    [{"types": ["ObservationBox", "Nat"], "atoms": ["atom_0", "atom_1"]}],
    "name": "dependentMeasure",
    "id":
-   "lean:head:[\"const\",\"dependentMeasure\",\"ObservationBox\",\"Nat\"]"}],
+   "lean:head:[\"const\",\"dependentMeasure.{0, 0}\",\"ObservationBox\",\"Nat\"]@[[0,\"String\"],[1,\"fun ([anonymous] : String) => Nat\"]]"}],
  "atoms":
  [{"type": "ObservationBox", "label": "mk", "id": "atom_0"},
   {"type": "Nat", "label": "1", "id": "atom_1"}]}
@@ -392,7 +392,8 @@ info: {"relations":
   {"types": ["List", "List"],
    "tuples": [{"types": ["List", "List"], "atoms": ["atom_1", "atom_2"]}],
    "name": "=",
-   "id": "lean:head:[\"const\",\"Eq\",\"List\",\"List\"]"},
+   "id":
+   "lean:head:[\"const\",\"Eq.{1}\",\"List\",\"List\"]@[[0,\"List.{0} Nat\"]]"},
   {"types": ["List", "List"],
    "tuples":
    [{"types": ["List", "List"], "atoms": ["atom_3", "atom_4"]},

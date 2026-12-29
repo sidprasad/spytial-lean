@@ -727,4 +727,206 @@ private inductive Path (p : Nat → Nat) : Nat → Nat → Prop where
       if has relQ "a" "c" || has relP "c" "a" then throwError "mixed predicate captures"
       for proof in result.evidence.proofs do checkWithKernel proof
 
+private meta def rejectDatum (v : ContextView) (x : Expr) (change : String) : MetaM Unit := do
+  if (← observing? (v.check (← getEnv) v.context.scope x)).isSome then
+    throwError "accepted {change}"
+
+-- Keep the proofs and interpretation fixed. Change only the reported tuple.
+private meta def rejectRow (v : ContextView) (x : Expr) (name : String) (row : JsonTuple) :
+    MetaM Unit := do
+  let relations := v.data.relations.map fun r =>
+    if r.name == name then { r with tuples := #[row] } else r
+  rejectDatum { v with data := { v.data with relations } } x s!"a false tuple in {name}"
+
+private def U := Type
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `A (mkConst ``U) fun a => do
+  withLocalDeclD `x a fun x => do
+  withLetDecl `y a x fun y => do
+    let (_, some d) ← inspectInContext y | failure
+    let #[atom] := d.data.atoms | failure
+    unless atom.label == "y" do throwError "lost the inspected alias"
+    let atoms := #[{ atom with label := "z" }]
+    rejectDatum { d with data := { d.data with atoms } } y "a different local name"
+    let atoms := #[{ atom with type := "Bool" }]
+    rejectDatum { d with data := { d.data with atoms } } y "a fixed type for a type variable"
+  withLocalDeclD `x (mkConst ``Nat) fun x => do
+    let (_, some d) ← inspectInContext x | failure
+    let #[atom] := d.data.atoms | failure
+    let atoms := #[{ atom with type := "Bool" }]
+    rejectDatum { d with data := { d.data with atoms } } x "a false type on an isolated atom"
+
+-- A name for a sum must never rewrite text inside a literal.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  let str := mkConst ``String
+  withLocalDeclD `n nat fun n => do
+  withLocalDeclD `s str fun s => do
+  withLocalDeclD `R (← mkArrow str (← mkArrow nat (mkSort .zero))) fun r => do
+    let sum ← mkAppM ``HAdd.hAdd #[n, mkRawNatLit 1]
+    withLocalDeclD `hs (← mkEq s (mkStrLit "n + 1")) fun _ => do
+    withLocalDeclD `h (mkApp2 r s sum) fun _ => do
+    withLetDecl `count nat sum fun _ => do
+      let (_, some v) ← inspectInContext s {} { simplify := true } | failure
+      let .ok "n + 1" := reify (α := String) v.rooted | throwError "rewrote a string literal"
+      unless v.data.atoms.any (·.label == "count") do throwError "lost the name of the sum"
+      assertCount "relation on the string" v.data "R" 1
+      let atoms := v.data.atoms.map fun a =>
+        if a.id == v.rooted.root then { a with label := "\"count\"" } else a
+      rejectDatum { v with data := { v.data with atoms } } s "a changed literal"
+
+private inductive Holds : Nat → Bool → Prop where
+  | yes (n : Nat) : Holds n true
+
+private instance (n : Nat) (b : Bool) : Decidable (Holds n b) :=
+  match b with
+  | true => isTrue (.yes n)
+  | false => isFalse (by intro h; cases h)
+
+-- The decision supplies a proof even though the predicate is open in n.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `n (mkConst ``Nat) fun n => do
+    let e ← withLocalDeclD `b (mkConst ``Bool) fun b =>
+      mkLambdaFVars #[b] (mkApp2 (mkConst ``Holds) n b)
+    let (_, some v) ← inspectInContext e | failure
+    assertCount "open predicate table" v.data "maps" 1
+
+-- A relation parameter is fixed even when its type is abbreviated.
+private abbrev Rel := Nat → Nat → Prop
+private inductive Reach (r : Rel) : Nat → Nat → Prop where
+  | refl (x) : Reach r x x
+  | step {x y} : r x y → Reach r x y
+
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  let rel := mkConst ``Rel
+  withLocalDeclD `r rel fun r => do
+  withLocalDeclD `s rel fun s => do
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+    let pr := mkApp (mkConst ``Reach) r
+    let ps := mkApp (mkConst ``Reach) s
+    withLocalDeclD `hs (mkApp2 ps x y) fun hs => do
+      -- Both propositions are true. The proof about s still cannot justify changing
+      -- what the relation for r means, even across separate inspections.
+      withLocalDeclD `hr (mkApp2 pr x y) fun hr => do
+        let (_, some vr) ← inspectInContext x {} { excludedHypotheses := #[hs.fvarId!] } | failure
+        let (_, some vs) ← inspectInContext x {} { excludedHypotheses := #[hr.fvarId!] } | failure
+        let #[rr] := vr.data.relations | failure
+        let #[rs] := vs.data.relations | failure
+        let #[row] := rr.tuples | failure
+        let some args := vr.interpretation.columns? vr.rooted row | failure
+        let some p := vr.interpretation.relationship? (← getEnv) vr.context.scope rr row args
+          | failure
+        unless p.equal (mkApp2 pr x y) do throwError "wrong reading of Reach r"
+        let some sDecl := vs.evidence.meanings[rs.id]? | failure
+        let evidence := { vs.evidence with meanings := vs.evidence.meanings.insert rr.id sDecl }
+        rejectDatum { vr with evidence } x "a different relation parameter"
+        let relations := #[{ rr with name := "Other" }]
+        rejectDatum { vr with data := { vr.data with relations } } x "a different selector"
+        let inspection := { vr.inspection with root := row.atoms[1]! }
+        rejectDatum { vr with inspection } x "the wrong root"
+        let atoms := vr.data.atoms.push { id := "extra", type := "Nat", label := "extra" }
+        rejectDatum { vr with data := { vr.data with atoms } } x "an atom without a term"
+      withLocalDeclD `hr (mkApp2 pr y x) fun _ => do
+        let (_, some v) ← inspectInContext x | throwError "missing view"
+        for p in [pr, ps] do
+          assertCount "distinguish the two predicates before observation"
+            v.data (← predicateObservationName p) 1
+      withLocalDeclD `hn (mkNot (mkApp2 pr x y)) fun _ => do
+        for predicates in [#[], #[pr], #[pr, ps], #[ps, pr]] do
+          let (_, some v) ← inspectInContext x {} {} #[] predicates | throwError "missing view"
+          assertCount "only reflexive pairs for r" v.data (← predicateObservationName pr)
+            (if predicates.contains pr then 2 else 0)
+          let name ← if predicates.isEmpty then pure "Reach" else predicateObservationName ps
+          assertCount "keep the proved pair for s" v.data name
+            (if predicates.contains ps then 3 else 1)
+          if predicates == #[pr] then
+            let some t := (tuples v.data name)[0]? | throwError "missing pair for s"
+            rejectRow v x (← predicateObservationName pr) t
+            rejectRow v x name { t with atoms := t.atoms.reverse }
+
+private def Endpoint (_ : Rel) := Nat
+
+private inductive Edge {step : Rel} (p : Endpoint step → Nat → Prop) (x y : Nat) : Prop where
+  | intro : step x y → p x y → Edge (step := step) p x y
+
+-- Both applications print alike by default. The fixed input's type mentions
+-- the hidden parameter even though its value cannot be inferred from it.
+#eval show Lean.Elab.TermElabM Unit from do
+  let edge := fun step => mkApp2 (mkConst ``Edge) (mkConst step) (mkConst ``Nat.le)
+  let le := edge ``Nat.le
+  let lt := edge ``Nat.lt
+  withLocalDeclD `x (mkConst ``Nat) fun x => do
+  withLocalDeclD `y (mkConst ``Nat) fun y => do
+    let single := fun p => withLocalDeclD `h (mkApp2 p x y) fun _ => do
+      let (_, some d) ← inspectInContext x | failure
+      let #[r] := d.data.relations | failure
+      return r.id
+    let leId ← single le
+    let ltId ← single lt
+    if leId == ltId then throwError "same ID for different implicit parameters"
+    withLocalDeclD `h (mkApp2 le x y) fun _ => do
+    withLocalDeclD `hn (mkNot (mkApp2 lt x y)) fun _ => do
+      let (_, some d) ← inspectInContext x {} {} #[] #[lt] | failure
+      for (p, id, count) in [(le, leId, 1), (lt, ltId, 0)] do
+        let name ← predicateObservationName p d.evidence.meanings
+        unless d.data.relations.any (fun r => r.id == id && r.name == name) do
+          throwError "lost the identity of {p}"
+        assertCount "implicit argument" d.data name count
+
+private opaque Mid {α : Type} : α → (α → α → Prop) → α → Prop
+
+-- A fixed argument after the first column must still distinguish applications.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x (mkConst ``Nat) fun x => do
+  withLocalDeclD `y (mkConst ``Nat) fun y => do
+    let mid := mkApp (mkConst ``Mid) (mkConst ``Nat)
+    let atX := mkApp2 mid x (mkConst ``Nat.le)
+    withLocalDeclD `h (mkApp atX y) fun _ => do
+    let (_, some d) ← inspectInContext x {} {} #[] #[atX] | failure
+    assertCount "a unary observation keeps the binary selector" d.data "Mid" 1
+    withLocalDeclD `k (mkApp3 mid y (mkConst ``Nat.lt) x) fun _ => do
+      let (_, some d) ← inspectInContext x | failure
+      let #[a, b] := d.data.relations | failure
+      if a.id == b.id || a.name == b.name then throwError "lost the middle argument"
+      unless [a, b].all (·.name.startsWith "@Mid Nat _ ") do throwError "incorrect slot order"
+
+private structure Fields where
+  pred : Nat → Prop
+  run : Bool → Nat
+
+private instance : SpytialIdentity Fields := .asWritten
+
+private def pair (f : Bool → Nat) : Fields × Fields :=
+  (⟨fun _ => True, fun _ => 42⟩, ⟨fun _ => True, f⟩)
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `f (← mkArrow (mkConst ``Bool) (mkConst ``Nat)) fun f => do
+    let x := mkApp (mkConst ``pair) f
+    let (_, some v) ← inspectInContext x | throwError "missing fields"
+    assertCount "two table rows and one ordinary field" v.data "run" 3
+    let some t := (tuples v.data "pred")[0]? | throwError "missing predicate field"
+    let some n := v.data.atoms.find? (·.label == "42") | throwError "missing result"
+    -- The predicate holds at 42, but 42 cannot be the value of the predicate field.
+    let wrong := { t with atoms := t.atoms.set! 1 n.id }
+    rejectRow v x "pred" wrong
+    rejectRow v x "pred" { wrong with types := t.types.set! 1 n.type }
+
+private opaque Indexed : (n : Nat) → Fin (n + 1) → Prop
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `n (mkConst ``Nat) fun n => do
+    let addOne := mkApp2 (mkConst ``Nat.add) (mkRawNatLit 1) n
+    let (_, some v) ← inspectInContext n {} {} #[addOne] | throwError "missing observation"
+    assertCount "one varying argument" v.data "add" 1
+    withLetDecl `k (mkConst ``Nat) (mkApp (mkConst ``Nat.succ) n) fun k => do
+    withLocalDeclD `i (mkApp (mkConst ``Fin) k) fun i => do
+    withLocalDeclD `h (mkApp2 (mkConst ``Indexed) n i) fun _ => do
+    withLocalDeclD `hn (← mkEq n (mkRawNatLit 0)) fun _ => do
+      let (_, some d) ← inspectInContext n | throwError "missing indexed fact"
+      assertCount "preserve the dependent application" d.data "Indexed" 1
+      assertCount "keep the index equality" d.data "=" 1
+
 end ContextInspectionTest

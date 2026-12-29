@@ -1,6 +1,7 @@
 module
 
 public import Lean
+meta import all Lean.Meta.WrapInstance
 meta import Lean.Elab.Tactic.Omega
 public meta import SpytialLean.RelationalizerCore
 public meta import SpytialLean.TypeShape
@@ -38,12 +39,33 @@ public meta inductive IdentityRoute where
     Symbolic variables and custom roots are tracked separately in selector terms. -/
 public meta abbrev Provenance := Std.HashMap String Expr
 
+/-- The Lean operation behind a relation. A fixed argument stays in its original
+    position. Each gap consumes one input column, from left to right. -/
+public meta structure RelationDecl where
+  head : Expr
+  arguments : Array (Option Expr)
+  kind : CodomainKind
+  types : Array String
+  /-- Explicit predicate observations use the applied name, even in isolation. -/
+  observed : Bool := false
+  deriving BEq
+
+public meta abbrev RelationMeanings := Std.HashMap String RelationDecl
+
+/-- A field can be tabulated for one owner and an ordinary value for another.
+    Record the arity and kind only when the walk actually writes a table. -/
+public meta abbrev FieldTables := Std.HashMap (String × String) (Nat × CodomainKind)
+
 /-- Lean interpretation of the represented atoms. Proofs include retained
     context facts and checked observation equations, never facts reconstructed
     from display labels. Entries without a corresponding atom are ignored. -/
 public meta structure SelectorEvidence where
   terms : Array (Expr × String) := #[]
   proofs : Array Expr := #[]
+  meanings : RelationMeanings := {}
+  tables : FieldTables := {}
+  /-- User-written relationalizers can assign arbitrary meanings to their own rows. -/
+  usesCustom : Bool := false
   deriving Inhabited
 
 /-- One emitted tuple, identified independently of display labels. -/
@@ -96,6 +118,9 @@ public meta structure WalkState where
   eqvGroups : ExprStructMap (Array (Expr × String)) := {}
   eqvSeen : ExprStructMap String := {}
   provenance : Provenance := {}
+  meanings : RelationMeanings := {}
+  tables : FieldTables := {}
+  tableProofs : Array Expr := #[]
   /-- One observation input per represented atom, including symbolic holes and
       custom roots. The first term for a merged atom is retained. -/
   observationTerms : Array (Expr × String) := #[]
@@ -821,16 +846,19 @@ private meta def decidableFor? (p : Expr) : MetaM (Option (Expr × Expr)) := do
   let p ← Meta.whnf p
   return (← Meta.synthInstance? (← mkAppM ``Decidable #[p])).map ((p, ·))
 
-/-- Decide a closed proposition: `whnf` the `Decidable` instance to a
-    constructor, compiled `decide p` when that sticks. `none` is undecided,
-    never a guess. -/
-private meta def decideProp? (p : Expr) : MetaM (Option Bool) := do
+/-- Keep the proof when reduction gives `isTrue`, including at an open term.
+    Compiled evaluation supplies only a verdict. Its rows still need a proof. -/
+private meta def decideProp? (claim : Expr) : MetaM (Option (Bool × Option Expr)) := do
   try
-    let some (p, inst) ← decidableFor? p | return none
-    match (← Meta.whnf inst).getAppFn with
-    | .const ``Decidable.isTrue _ => return some true
-    | .const ``Decidable.isFalse _ => return some false
-    | _ => evalBool? (← mkAppOptM ``Decidable.decide #[some p, some inst])
+    let some (p, inst) ← decidableFor? claim | return none
+    let decision ← Meta.whnf inst
+    match decision.getAppFn with
+    | .const ``Decidable.isTrue _ =>
+      return some (true, some (mkExpectedPropHint decision.appArg! claim))
+    | .const ``Decidable.isFalse _ => return some (false, none)
+    | _ =>
+      let result ← evalBool? (← mkAppOptM ``Decidable.decide #[some p, some inst])
+      return result.map (·, none)
   catch _ => return none
 
 /-- Whether an application argument is elaboration-only: a proof, a type or
@@ -881,18 +909,68 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
   if args.isEmpty then return none
   return some (name, args)
 
-/-- Identity of a named function/proposition, separate from its short selector name.
-Column signatures distinguish retained instantiations; local heads use their declaration indices
-rather than potentially shadowed user names or global fresh-name counters. JSON encoding avoids
-delimiter collisions. -/
-public meta def headRelationId (head : Expr) (types : Array String) : MetaM String := do
-  let identity ← match head with
-    | .const name _ => pure #["const", name.toString]
+/-- Identify a declaration together with its fixed inputs. Number local variables from
+    the start of Γ so that shadowing and fresh variable IDs cannot conflate parameters.
+    Only the declaration itself, never this string, is applied to the columns. -/
+@[expose] public meta def RelationDecl.id? (decl : RelationDecl) (env : Environment)
+    (Γ : LocalContext) : Option String := do
+  -- Ignore binder names (including generated macro scopes) and annotations.
+  let rec eraseBinderNames : Expr → Expr
+    | .app f a => .app (eraseBinderNames f) (eraseBinderNames a)
+    | .lam _ t e b => .lam .anonymous (eraseBinderNames t) (eraseBinderNames e) b
+    | .forallE _ t e b => .forallE .anonymous (eraseBinderNames t) (eraseBinderNames e) b
+    | .letE _ t v e b => .letE .anonymous (eraseBinderNames t) (eraseBinderNames v) (eraseBinderNames e) b
+    | .proj n i e => .proj n i (eraseBinderNames e)
+    | .mdata _ e => eraseBinderNames e
+    | e => e
+  let key (e : Expr) := toString <| eraseBinderNames <|
+    if e.hasFVar then e.abstract Γ.getFVars.reverse else e
+  let head ← match decl.head with
+    | .const name _ => do
+        guard (env.contains name)
+        pure #["const", key decl.head]
     | .fvar id => do
-        let declaration ← id.getDecl
-        pure #["fvar", toString declaration.index, declaration.userName.toString]
-    | _ => pure #["expr", toString head]
-  return "lean:head:" ++ (toJson (identity ++ types)).compress
+        let d ← Γ.find? id
+        pure #["fvar", toString d.index, d.userName.toString]
+    | e => pure #["expr", key e]
+  let base := "lean:head:" ++ (toJson (head ++ decl.types)).compress
+  -- Closed implicit arguments can change the truth of a predicate too.
+  let mut fixed := #[]
+  for arg in decl.arguments, i in [:decl.arguments.size] do
+    if let some x := arg then fixed := fixed.push (i, key x)
+  return if fixed.isEmpty then base else base ++ "@" ++ (toJson fixed).compress
+
+/-- The unparameterized identity of a head, before fixing any arguments. -/
+public meta def headRelationId (head : Expr) (types : Array String) : MetaM String := do
+  let some id := (RelationDecl.mk head #[] .prop types false).id? (← getEnv) (← getLCtx)
+    | throwError "spytial: could not identify the operation {head}"
+  return id
+
+/-- Preserve different instantiations even when they have the same selector, inputs
+    and column types. Compare the full Lean declarations, including implicit arguments. -/
+public meta def relationIdFor (meanings : RelationMeanings)
+    (decl : RelationDecl) : MetaM (String × RelationMeanings) := do
+  let some id := decl.id? (← getEnv) (← getLCtx)
+    | throwError "spytial: could not identify the operation {decl.head}"
+  if let some old := meanings[id]? then
+    -- An explicit observation can give an existing relation its applied name.
+    unless { old with observed := decl.observed } == decl do
+      throwError "spytial: ambiguous relation for {decl.head}"
+  return (id, meanings.insert id decl)
+
+/-- For a unary observation only the observed argument varies. All other
+    arguments are fixed, including data in a partial application. -/
+public meta def applicationRelationId (app : Expr) (types : Array String)
+    (isFunction : Bool) (observed? : Option Nat := none) : StateT WalkState MetaM String := do
+  let columns ← match observed? with
+    | some i => pure #[i]
+    | none => dataArgumentIndexesOf app
+  let mut args := app.getAppArgs.map some
+  for i in columns do args := args.set! i none
+  let decl : RelationDecl := ⟨app.getAppFn, args, if isFunction then .data else .prop, types, false⟩
+  let (id, meanings) ← liftM <| relationIdFor (← get).meanings decl
+  modify fun s => { s with meanings }
+  return id
 
 /-- Allocate a neutral label for an unknown application result. Its incoming
     relations already record where the value came from, so the label should
@@ -956,44 +1034,44 @@ public meta def observedGraphSide? (cfg : WalkConfig) (expression : Expr) :
   return some side
 
 /-- Replace an observation's explicit argument, preserving elaborated implicit arguments. -/
-private meta def observationAt (observation argument value : Expr) : Expr :=
-  mkAppN observation.getAppFn <| observation.getAppArgs.map fun applicationArgument =>
-    if applicationArgument.equal argument then value else applicationArgument
+private meta def observationAt (observation : Expr) (index : Nat) (value : Expr) : Expr :=
+  mkAppN observation.getAppFn (observation.getAppArgs.set! index value)
 
 /-- Find the explicit argument introduced by a unary observation template.
     Taking the last explicit argument also supports partially applied observers. -/
-private meta def observationArgument? (observation : Expr) : MetaM (Option Expr) := do
+private meta def observationArgument? (observation : Expr) : MetaM (Option (Nat × Expr)) := do
   let arguments := observation.getAppArgs
   let parameterInfo := (← getFunInfoNArgs observation.getAppFn arguments.size).paramInfo
   let mut argument? := none
-  for (argument, info) in arguments.zip parameterInfo do
-    if info.isExplicit then argument? := some argument
-  let some argument := argument? | return none
+  for ((argument, i), info) in arguments.zipIdx.zip parameterInfo do
+    if info.isExplicit then argument? := some (i, argument)
+  let some (index, argument) := argument? | return none
   if ← isProofArg argument then return none
   if (← Meta.isClass? (← inferType argument)).isSome then return none
-  return some argument
+  return some (index, argument)
 
 /-- Freshen an observation template for one value, then use the value's type to
     instantiate the observer's implicit arguments and universe levels. -/
-private meta def instantiateObservationAt? (observation value : Expr) : MetaM (Option Expr) := do
+private meta def instantiateObservationAt? (observation value : Expr) :
+    MetaM (Option (Expr × Nat)) := do
   withoutModifyingState do
     let template ← abstractMVars observation
     withNewMCtxDepth do
       let (templateMVars, _, observation) ← openAbstractMVarsResult template
-      let some argument ← observationArgument? observation | return none
+      let some (index, argument) ← observationArgument? observation | return none
       unless ← isDefEqGuarded (← inferType value) (← inferType argument) do return none
-      let application ← instantiateMVars (observationAt observation argument value)
+      let application ← instantiateMVars (observationAt observation index value)
       if application.hasLevelMVar then return none
       let remainingMVars ← getMVars application
       if templateMVars.any fun mvar => remainingMVars.contains mvar.mvarId! then return none
-      return some application
+      return some (application, index)
 
 private meta def observationApplications (observations values : Array Expr) :
     MetaM (Array Expr) := do
   let mut applications := #[]
   for observation in observations do
     for value in values do
-      if let some application ← instantiateObservationAt? observation value then
+      if let some (application, _) ← instantiateObservationAt? observation value then
         applications := applications.push application
   return applications
 
@@ -1037,10 +1115,10 @@ private meta def observationMethods (cfg : WalkConfig) (simprocs : Simp.Simprocs
       -- constant can unfold on it: for a local observer, simp would fold
       -- `Nat.succ k` back into `k + 1` and repeat this rewrite without end.
       if hasObservedHead cfg e && e.getAppFn.isConst then
-        if let some argument ← observationArgument? e then
+        if let some (index, argument) ← observationArgument? e then
           let value ← withTransparency .default <| whnf argument
           unless value.equal argument do
-            return .visit { expr := observationAt e argument value }
+            return .visit { expr := observationAt e index value }
       methods.pre e }
 
 /-- Recognize the `Nat` additions supported by observation normalization. This
@@ -1546,7 +1624,7 @@ private meta def emitFunctionGraph? (cfg : WalkConfig)
   ids := ids.push atomId
   types := types.push typeName
   let tuple : JsonTuple := { atoms := ids, types }
-  let relationId ← headRelationId e.getAppFn types
+  let relationId ← applicationRelationId e types true
   modify fun state =>
     let state := state.addTuple relName types tuple relationId
     if cfg.recordFactTargets then state.rememberTuple e relationId ids else state
@@ -1587,7 +1665,7 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   let resultId ← recurse nested result.expr
   ids := ids.push resultId
   types := types.push (← sigOfType (← inferType e))
-  let relationId ← headRelationId e.getAppFn types
+  let relationId ← applicationRelationId e types true
   addComputedTuple relationId relation types ids
   modify fun state =>
     let state := if cfg.recordFactTargets then
@@ -1616,15 +1694,17 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
       return (pick ids pt, resId)
     modify fun s => { s with relations :=
       (s.toGraph.writeFunctionTable ownerId ownerSig relName types evaluated).relations }
-    return true
   | .prop =>
     -- decide every point before walking any atom: an undecided point bails
     -- without a trace
     let mut holds := #[]
+    let mut proofs := #[]
     for pt in points do
-      let some verdict ← decideProp? (mkAppN fn (pick columns pt)) | return false
-      if verdict then holds := holds.push pt
-    modify (·.addRelation relName types relationId)
+      let some (yes, proof?) ← decideProp? (mkAppN fn (pick columns pt)) | return false
+      if yes then holds := holds.push pt
+      if let some proof := proof? then proofs := proofs.push proof
+    modify fun s => { s.addRelation relName types relationId with
+      tableProofs := s.tableProofs ++ proofs }
     -- walk only elements a true tuple names; the two-pass reference prunes
     -- orphans
     let mut ids := columns.map (·.map fun _ => (none : Option String))
@@ -1637,7 +1717,8 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     let positive := holds.map fun pt => (pick ids pt).map Option.get!
     modify fun s => { s with relations :=
       (s.toGraph.writePredicateTable ownerId ownerSig relName types positive).relations }
-    return true
+  modify fun s => { s with tables := s.tables.insert (ownerId, relationId) (plan.arity, plan.kind) }
+  return true
 
 /-! ### Instance-evaluated leaf labels
 
@@ -1783,6 +1864,11 @@ private meta def emitNode (cfg : WalkConfig) (recurse : Expr → StateT WalkStat
       else if let some tyConst := (← typeHead? ty).filter (isStructure env) then
         let fields := getStructureFields env tyConst
         let ctor := (← getConstInfoInduct tyConst).ctors.head!
+        -- The constructor consists of the projections, even when the expression
+        -- producing this structure is opaque. Structure eta identifies the two.
+        if cfg.recordSelectorTerms then
+          if let some value ← etaStructExpand? e then
+            modify fun s => { s with provenance := s.provenance.insert atomId value }
         emitStructure recurse atomId typeName (.ctor (shortName ctor) ctor.toString)
           (label := typeName) <|
           fields.toList.map fun fieldName => do
@@ -1894,7 +1980,7 @@ private meta def tupleStartsWith (tuple : JsonTuple) (initial : Array String) : 
     supplies the function name, while `result` and `arguments` may include
     refinements known by a caller. -/
 public meta def addObservation (cfg : WalkConfig) (source result : Expr)
-    (arguments : Array Expr) (anchors : Array (Expr × String)) :
+    (arguments : Array Expr) (anchors : Array (Expr × String)) (observed? : Option Nat := none) :
     StateT WalkState MetaM Unit := do
   let some (relation, _) ← graphSide? source | return
   let mut atomIds := #[]
@@ -1907,7 +1993,7 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
     types := types.push (← sigOfType (← inferType argument))
   let resultType := ← sigOfType (← inferType result)
   types := types.push resultType
-  let relationId ← headRelationId source.getAppFn types
+  let relationId ← applicationRelationId source types true observed?
   let reducedResult ← match cfg.observationResults[(⟨result⟩ : ExprStructEq)]? with
     | some normalized => pure normalized.expr
     | none => pure result
@@ -1958,8 +2044,8 @@ public meta def addActiveDomainObservations (cfg : WalkConfig)
   for observation in observations do
     let some _ ← graphSide? observation | continue
     for (value, atomId) in activeDomain do
-      let some application ← liftM <| instantiateObservationAt? observation value | continue
-      addObservation cfg application application #[value] #[(value, atomId)]
+      let some (app, index) ← liftM <| instantiateObservationAt? observation value | continue
+      addObservation cfg app app #[value] #[(value, atomId)] (some index)
 
 /-- The production walk, retaining its root as well as selector/provenance metadata. Consumers
 that certify reconstruction must check this exact datum, rather than running a second walk. -/
@@ -1979,7 +2065,11 @@ public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := 
       return root
     return (⟨root, state.toDataInstance⟩, state.provenance, {
       terms := state.selectorTerms
-      proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
+      meanings := state.meanings
+      tables := state.tables
+      usesCustom := !state.customSeen.isEmpty
+      proofs := state.tableProofs ++
+        observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Walk an expression and produce a complete data instance, keeping the
     subterm each atom was walked from (see `Provenance`).
