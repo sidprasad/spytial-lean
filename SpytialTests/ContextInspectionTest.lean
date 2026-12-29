@@ -727,14 +727,24 @@ private inductive Path (p : Nat → Nat) : Nat → Nat → Prop where
       if has relQ "a" "c" || has relP "c" "a" then throwError "mixed predicate captures"
       for proof in result.evidence.proofs do checkWithKernel proof
 
--- A relation parameter is fixed even when it has no column in the datum.
-private inductive Reach (r : Nat → Nat → Prop) : Nat → Nat → Prop where
+-- Keep the proofs and interpretation fixed. Change only the reported tuple.
+private meta def rejectRow (v : ContextView) (x : Expr) (name : String) (row : JsonTuple) :
+    MetaM Unit := do
+  let relations := v.data.relations.map fun r =>
+    if r.name == name then { r with tuples := #[row] } else r
+  let changed := { v with data := { v.data with relations } }
+  if (← observing? (changed.check (← getEnv) x)).isSome then
+    throwError "accepted a false tuple in {name}"
+
+-- A relation parameter is fixed even when its type is abbreviated.
+private abbrev Rel := Nat → Nat → Prop
+private inductive Reach (r : Rel) : Nat → Nat → Prop where
   | refl (x) : Reach r x x
   | step {x y} : r x y → Reach r x y
 
 #eval show Lean.Elab.TermElabM Unit from do
   let nat := mkConst ``Nat
-  let rel ← mkArrow nat (← mkArrow nat (mkSort .zero))
+  let rel := mkConst ``Rel
   withLocalDeclD `r rel fun r => do
   withLocalDeclD `s rel fun s => do
   withLocalDeclD `x nat fun x => do
@@ -757,14 +767,43 @@ private inductive Reach (r : Nat → Nat → Prop) : Nat → Nat → Prop where
             (if predicates.contains ps then 3 else 1)
           if predicates == #[pr] then
             let some t := (tuples v.data name)[0]? | throwError "missing pair for s"
-            let rName ← predicateObservationName pr
-            -- Retain every proof. Only change the output, by assigning the pair
-            -- to the wrong predicate or by exchanging the endpoints.
-            for (target, wrong) in [(rName, t), (name, { t with atoms := t.atoms.reverse })] do
-              let relations := v.data.relations.map fun rel =>
-                if rel.name == target then { rel with tuples := rel.tuples.push wrong } else rel
-              let changed := { v with data := { v.data with relations } }
-              if (← observing? (changed.check (← getEnv) x)).isSome then
-                throwError "accepted a false tuple in {target}"
+            rejectRow v x (← predicateObservationName pr) t
+            rejectRow v x name { t with atoms := t.atoms.reverse }
+
+private structure Fields where
+  pred : Nat → Prop
+  run : Bool → Nat
+
+private instance : SpytialIdentity Fields := .asWritten
+
+private def pair (f : Bool → Nat) : Fields × Fields :=
+  (⟨fun _ => True, fun _ => 42⟩, ⟨fun _ => True, f⟩)
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `f (← mkArrow (mkConst ``Bool) (mkConst ``Nat)) fun f => do
+    let x := mkApp (mkConst ``pair) f
+    let (_, some v) ← inspectInContext x | throwError "missing fields"
+    assertCount "two table rows and one ordinary field" v.data "run" 3
+    let some t := (tuples v.data "pred")[0]? | throwError "missing predicate field"
+    let some n := v.data.atoms.find? (·.label == "42") | throwError "missing result"
+    -- The predicate holds at 42, but 42 cannot be the value of the predicate field.
+    let wrong := { t with atoms := t.atoms.set! 1 n.id }
+    rejectRow v x "pred" wrong
+    rejectRow v x "pred" { wrong with types := t.types.set! 1 n.type }
+
+private opaque Indexed : (n : Nat) → Fin (n + 1) → Prop
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `n (mkConst ``Nat) fun n => do
+    let addOne := mkApp2 (mkConst ``Nat.add) (mkRawNatLit 1) n
+    let (_, some v) ← inspectInContext n {} {} #[addOne] | throwError "missing observation"
+    assertCount "one varying argument" v.data "add" 1
+    withLetDecl `k (mkConst ``Nat) (mkApp (mkConst ``Nat.succ) n) fun k => do
+    withLocalDeclD `i (mkApp (mkConst ``Fin) k) fun i => do
+    withLocalDeclD `h (mkApp2 (mkConst ``Indexed) n i) fun _ => do
+    withLocalDeclD `hn (← mkEq n (mkRawNatLit 0)) fun _ => do
+      let (_, some d) ← inspectInContext n | throwError "missing indexed fact"
+      assertCount "preserve the dependent application" d.data "Indexed" 1
+      assertCount "keep the index equality" d.data "=" 1
 
 end ContextInspectionTest

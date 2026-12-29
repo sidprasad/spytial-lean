@@ -40,9 +40,11 @@ public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleSh
   unless ← isProp proposition do return none
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
-    if let some (name, args) ← graphSide? domain then
+    -- A numeral in a retained equality is a value, including at a dependent index.
+    let side := fun (e : Expr) => if e.isAppOf ``OfNat.ofNat then pure none else graphSide? e
+    if let some (name, args) ← side domain then
       return some { relation := name, application := domain, arguments := args.push result }
-    if let some (name, args) ← graphSide? result then
+    if let some (name, args) ← side result then
       return some { relation := name, application := result, arguments := args.push domain }
   if (negated? proposition).isSome then return none
   let some name ← propRelName? proposition.getAppFn | return none
@@ -285,10 +287,21 @@ private meta def contextWalkConfig (context : InspectionContext) (baseConfig : W
   for (variableId, value) in ← definitionalRefinements do
     unless refinements.contains variableId do
       refinements := refinements.insert variableId value
+  let mut terms := collectFVars {} context.root
   for fact in context.proofs do
-    if let some (variableId, value) ← refinementOf? (← displayedProposition fact) then
+    let p ← displayedProposition fact
+    terms := collectFVars terms p
+    if let some (variableId, value) ← refinementOf? p then
       unless refinements.contains variableId do
         refinements := refinements.insert variableId value
+  -- Keep an index and its equality when a represented term's type depends on it.
+  -- Substituting the index alone would leave that term at the old type.
+  unless refinements.isEmpty do
+    let mut indices : CollectFVars.State := {}
+    for id in terms.fvarIds do
+      indices := collectFVars indices (← id.getDecl).type
+    for index in (← indices.addDependencies).fvarIds do
+      if (← index.getDecl).value?.isNone then refinements := refinements.erase index
   let candidateRefinements := refinements
   for (variableId, _) in candidateRefinements.toArray do
     if refinementIsCyclic candidateRefinements variableId then
@@ -500,6 +513,7 @@ private meta def relationalizeContextInspection (context : InspectionContext)
       substituteKnown refinements 8 context.root, inspection, {
         terms := state.selectorTerms
         meanings := state.meanings
+        tables := state.tables
         usesCustom := !state.customSeen.isEmpty
         proofs := context.proofs ++
           config.observationResults.toArray.filterMap (·.2.proof?) })
@@ -717,8 +731,10 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
 
 /-- Resolve an atom once, independently of the relation or the source of the row.
     Variables and existential witnesses may have only a selector term. -/
-def ContextView.atom? (v : ContextView) (id : String) : Option Expr := do
-  guard (v.data.atoms.any (·.id == id))
+def ContextView.atom? (v : ContextView) (id : String) (type? : Option String := none) :
+    Option Expr := do
+  let atom ← v.data.atoms.find? (·.id == id)
+  guard (type?.all (· == atom.type))
   v.prov[id]? <|> (v.evidence.terms.find? (·.2 == id)).map Prod.fst
 
 private def equation? (env : Environment) (Γ : LocalContext) (x y : Expr) : Option Expr := do
@@ -726,30 +742,35 @@ private def equation? (env : Environment) (Γ : LocalContext) (x y : Expr) : Opt
   let .sort u ← (Kernel.check env Γ α).toOption | none
   return mkApp3 (mkConst ``Eq [u]) α x y
 
-/-- Read a field, or apply a tabulated field to the input columns. -/
-private def fieldClaim? (env : Environment) (Γ : LocalContext) (field : Expr)
-    (args : Array Expr) : Option Expr := do
-  let call := mkAppN field args
-  if (Kernel.check env Γ call).toOption.any Expr.isProp then return call
-  equation? env Γ (mkAppN field args.pop) (← args.back?)
-
 /-- Read the actual columns in the final datum. Named predicates and functions
     have a fixed Lean meaning per relation ID. Constructor and field names are
     interpreted by the constructor declaration of the first column. -/
 def ContextView.claim? (v : ContextView) (env : Environment) (r : JsonRelation)
     (t : JsonTuple) : Option Expr := do
-  guard (t.atoms.size == t.types.size && t.atoms.size == r.types.size)
-  let args ← t.atoms.mapM v.atom?
+  guard (t.atoms.size == t.types.size)
+  let args ← (t.atoms.zip t.types).mapM fun (id, ty) => v.atom? id (some ty)
   if let some p := v.evidence.meanings[r.id]? then
-    guard (p.looseBVarRange == args.size)
+    guard (t.types == r.types && p.looseBVarRange == args.size)
     return p.instantiate args
   let owner ← args[0]?
   let ownerId ← t.atoms[0]?
-  let ty := (← v.data.atoms.find? (·.id == ownerId)).type
+  let ty ← t.types[0]?
   let Γ := v.context.scope
   let rest := args.extract 1 args.size
+  -- Decide how to read the field before looking at its target. An ordinary
+  -- field always asserts equality, even if its value is itself a predicate.
+  let table := v.evidence.tables[(ownerId, r.id)]?
+  let fieldClaim := fun (field : Expr) => do
+    let some (arity, kind) := table | do
+      let #[child] := rest | none
+      equation? env Γ field child
+    guard (args.size == arity)
+    match kind with
+    | .prop => return mkAppN field rest
+    | .data => equation? env Γ (mkAppN field rest.pop) (← rest.back?)
   if owner.isLambda && r.id == fieldRelationId ty "maps" then
-    return ← fieldClaim? env Γ owner rest
+    guard table.isSome
+    return ← fieldClaim owner
   let .const name us := owner.getAppFn | none
   if let some info := getMatcherInfoCore? env name then
     let #[.lit (.natVal i), child] := rest | none
@@ -763,7 +784,7 @@ def ContextView.claim? (v : ContextView) (env : Environment) (r : JsonRelation)
   guard (r.id == fieldRelationId ty r.name)
   let names := ctorDataBinderNames c
   let i ← (Array.range c.numFields).find? (fun i => fieldRelName (shortName name) names i == r.name)
-  fieldClaim? env Γ (← fields[c.numParams + i]?) rest
+  fieldClaim (← fields[c.numParams + i]?)
 
 def ContextView.rootClaim? (v : ContextView) (env : Environment) (subject : Expr) : Option Expr :=
   v.atom? v.inspection.root >>= equation? env v.context.scope subject

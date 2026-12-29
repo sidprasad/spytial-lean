@@ -43,6 +43,10 @@ public meta abbrev Provenance := Std.HashMap String Expr
     column in order. Parameters which do not occupy columns remain fixed. -/
 public meta abbrev RelationMeanings := Std.HashMap String Expr
 
+/-- A field can be tabulated for one owner and an ordinary value for another.
+    Record the arity and kind only when the walk actually writes a table. -/
+public meta abbrev FieldTables := Std.HashMap (String × String) (Nat × CodomainKind)
+
 /-- Lean interpretation of the represented atoms. Proofs include retained
     context facts and checked observation equations, never facts reconstructed
     from display labels. Entries without a corresponding atom are ignored. -/
@@ -50,6 +54,7 @@ public meta structure SelectorEvidence where
   terms : Array (Expr × String) := #[]
   proofs : Array Expr := #[]
   meanings : RelationMeanings := {}
+  tables : FieldTables := {}
   /-- User-written relationalizers can assign arbitrary meanings to their own rows. -/
   usesCustom : Bool := false
   deriving Inhabited
@@ -105,6 +110,7 @@ public meta structure WalkState where
   eqvSeen : ExprStructMap String := {}
   provenance : Provenance := {}
   meanings : RelationMeanings := {}
+  tables : FieldTables := {}
   /-- One observation input per represented atom, including symbolic holes and
       custom roots. The first term for a merged atom is retained. -/
   observationTerms : Array (Expr × String) := #[]
@@ -914,11 +920,14 @@ public meta def relationIdFor (meanings : RelationMeanings) (base : String)
     id := s!"{base}:{i + 1}"
   return (id, meanings.insert id claim)
 
-/-- A function's last column is its result. A predicate has only input columns. -/
+/-- For a unary observation only the observed argument varies. All other
+    arguments are fixed, including data in a partial application. -/
 public meta def applicationRelationId (app : Expr) (types : Array String)
-    (isFunction : Bool) : StateT WalkState MetaM String := do
+    (isFunction : Bool) (observed? : Option Nat := none) : StateT WalkState MetaM String := do
   let base ← headRelationId app.getAppFn types
-  let columns ← dataArgumentIndexesOf app
+  let columns ← match observed? with
+    | some i => pure #[i]
+    | none => dataArgumentIndexesOf app
   let mut args := app.getAppArgs
   for i in [:columns.size] do
     args := args.set! columns[i]! (mkBVar i)
@@ -993,44 +1002,44 @@ public meta def observedGraphSide? (cfg : WalkConfig) (expression : Expr) :
   return some side
 
 /-- Replace an observation's explicit argument, preserving elaborated implicit arguments. -/
-private meta def observationAt (observation argument value : Expr) : Expr :=
-  mkAppN observation.getAppFn <| observation.getAppArgs.map fun applicationArgument =>
-    if applicationArgument.equal argument then value else applicationArgument
+private meta def observationAt (observation : Expr) (index : Nat) (value : Expr) : Expr :=
+  mkAppN observation.getAppFn (observation.getAppArgs.set! index value)
 
 /-- Find the explicit argument introduced by a unary observation template.
     Taking the last explicit argument also supports partially applied observers. -/
-private meta def observationArgument? (observation : Expr) : MetaM (Option Expr) := do
+private meta def observationArgument? (observation : Expr) : MetaM (Option (Nat × Expr)) := do
   let arguments := observation.getAppArgs
   let parameterInfo := (← getFunInfoNArgs observation.getAppFn arguments.size).paramInfo
   let mut argument? := none
-  for (argument, info) in arguments.zip parameterInfo do
-    if info.isExplicit then argument? := some argument
-  let some argument := argument? | return none
+  for ((argument, i), info) in arguments.zipIdx.zip parameterInfo do
+    if info.isExplicit then argument? := some (i, argument)
+  let some (index, argument) := argument? | return none
   if ← isProofArg argument then return none
   if (← Meta.isClass? (← inferType argument)).isSome then return none
-  return some argument
+  return some (index, argument)
 
 /-- Freshen an observation template for one value, then use the value's type to
     instantiate the observer's implicit arguments and universe levels. -/
-private meta def instantiateObservationAt? (observation value : Expr) : MetaM (Option Expr) := do
+private meta def instantiateObservationAt? (observation value : Expr) :
+    MetaM (Option (Expr × Nat)) := do
   withoutModifyingState do
     let template ← abstractMVars observation
     withNewMCtxDepth do
       let (templateMVars, _, observation) ← openAbstractMVarsResult template
-      let some argument ← observationArgument? observation | return none
+      let some (index, argument) ← observationArgument? observation | return none
       unless ← isDefEqGuarded (← inferType value) (← inferType argument) do return none
-      let application ← instantiateMVars (observationAt observation argument value)
+      let application ← instantiateMVars (observationAt observation index value)
       if application.hasLevelMVar then return none
       let remainingMVars ← getMVars application
       if templateMVars.any fun mvar => remainingMVars.contains mvar.mvarId! then return none
-      return some application
+      return some (application, index)
 
 private meta def observationApplications (observations values : Array Expr) :
     MetaM (Array Expr) := do
   let mut applications := #[]
   for observation in observations do
     for value in values do
-      if let some application ← instantiateObservationAt? observation value then
+      if let some (application, _) ← instantiateObservationAt? observation value then
         applications := applications.push application
   return applications
 
@@ -1074,10 +1083,10 @@ private meta def observationMethods (cfg : WalkConfig) (simprocs : Simp.Simprocs
       -- constant can unfold on it: for a local observer, simp would fold
       -- `Nat.succ k` back into `k + 1` and repeat this rewrite without end.
       if hasObservedHead cfg e && e.getAppFn.isConst then
-        if let some argument ← observationArgument? e then
+        if let some (index, argument) ← observationArgument? e then
           let value ← withTransparency .default <| whnf argument
           unless value.equal argument do
-            return .visit { expr := observationAt e argument value }
+            return .visit { expr := observationAt e index value }
       methods.pre e }
 
 /-- Recognize the `Nat` additions supported by observation normalization. This
@@ -1653,7 +1662,6 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
       return (pick ids pt, resId)
     modify fun s => { s with relations :=
       (s.toGraph.writeFunctionTable ownerId ownerSig relName types evaluated).relations }
-    return true
   | .prop =>
     -- decide every point before walking any atom: an undecided point bails
     -- without a trace
@@ -1674,7 +1682,8 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     let positive := holds.map fun pt => (pick ids pt).map Option.get!
     modify fun s => { s with relations :=
       (s.toGraph.writePredicateTable ownerId ownerSig relName types positive).relations }
-    return true
+  modify fun s => { s with tables := s.tables.insert (ownerId, relationId) (plan.arity, plan.kind) }
+  return true
 
 /-! ### Instance-evaluated leaf labels
 
@@ -1936,7 +1945,7 @@ private meta def tupleStartsWith (tuple : JsonTuple) (initial : Array String) : 
     supplies the function name, while `result` and `arguments` may include
     refinements known by a caller. -/
 public meta def addObservation (cfg : WalkConfig) (source result : Expr)
-    (arguments : Array Expr) (anchors : Array (Expr × String)) :
+    (arguments : Array Expr) (anchors : Array (Expr × String)) (observed? : Option Nat := none) :
     StateT WalkState MetaM Unit := do
   let some (relation, _) ← graphSide? source | return
   let mut atomIds := #[]
@@ -1949,7 +1958,7 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
     types := types.push (← sigOfType (← inferType argument))
   let resultType := ← sigOfType (← inferType result)
   types := types.push resultType
-  let relationId ← applicationRelationId source types true
+  let relationId ← applicationRelationId source types true observed?
   let reducedResult ← match cfg.observationResults[(⟨result⟩ : ExprStructEq)]? with
     | some normalized => pure normalized.expr
     | none => pure result
@@ -2000,8 +2009,8 @@ public meta def addActiveDomainObservations (cfg : WalkConfig)
   for observation in observations do
     let some _ ← graphSide? observation | continue
     for (value, atomId) in activeDomain do
-      let some application ← liftM <| instantiateObservationAt? observation value | continue
-      addObservation cfg application application #[value] #[(value, atomId)]
+      let some (app, index) ← liftM <| instantiateObservationAt? observation value | continue
+      addObservation cfg app app #[value] #[(value, atomId)] (some index)
 
 /-- The production walk, retaining its root as well as selector/provenance metadata. Consumers
 that certify reconstruction must check this exact datum, rather than running a second walk. -/
@@ -2022,6 +2031,7 @@ public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := 
     return (⟨root, state.toDataInstance⟩, state.provenance, {
       terms := state.selectorTerms
       meanings := state.meanings
+      tables := state.tables
       proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Walk an expression and produce a complete data instance, keeping the

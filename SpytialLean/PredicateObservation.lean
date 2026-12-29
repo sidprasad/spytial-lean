@@ -36,22 +36,23 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
     if proof.hasMVar then return none
     return some (← checkPredicateProof claim proof)
 
-/-- Keep short names for unambiguous predicates. When the same predicate is
-    used with different relation parameters, show which one each row belongs to. -/
-private meta def distinguishPredicates (data : JsonDataInstance)
+/-- Keep short names until two applications of one head need distinguishing. -/
+private meta def distinguishApplications (data : JsonDataInstance)
     (meanings : RelationMeanings) : MetaM JsonDataInstance := do
   if meanings.size < 2 then return data
+  let application := fun (p : Expr) => if let some (_, lhs, _) := p.eq? then lhs else p
   let applications := meanings.toArray
   let relations ← data.relations.mapM fun r => do
     let some p := meanings[r.id]? | return r
-    if p.isAppOf ``Eq || !applications.any (fun (id, other) =>
-        id != r.id && other.getAppFn.equal p.getAppFn) then return r
-    let pred := p.getBoundedAppFn r.types.size
-    if pred.hasLooseBVars then return r
-    for arg in pred.getAppArgs do
-      let type ← inferType arg
-      if type.isForall && type.getForallBody.isProp then
-        return { r with name := ← predicateObservationName pred }
+    let app := application p
+    let fixed := app.getBoundedAppFn app.looseBVarRange
+    if !fixed.isApp || fixed.hasLooseBVars || !applications.any (fun (id, other) =>
+        id != r.id && (application other).getAppFn.equal app.getAppFn) then return r
+    -- The binder tells us whether a parameter is explicit, regardless of
+    -- how the caller abbreviates its type.
+    let info ← getFunInfoNArgs fixed.getAppFn fixed.getAppNumArgs
+    if info.paramInfo.any (·.isExplicit) then
+      return { r with name := ← predicateObservationName fixed }
     return r
   return { data with relations }
 
@@ -61,7 +62,7 @@ evidence, so an omitted local hypothesis cannot leak back into the picture. -/
 public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
     MetaM (JsonDataInstance × SelectorEvidence) := do
   if predicates.isEmpty then
-    return (← distinguishPredicates ctx.di ctx.evidence.meanings, ctx.evidence)
+    return (← distinguishApplications ctx.di ctx.evidence.meanings, ctx.evidence)
   withoutModifyingState <| withNewMCtxDepth do
     let prepared ← preparePredicateEvidence ctx.evidence
     let mut data := ctx.di
@@ -101,6 +102,6 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       data := { data with relations := match existing with
         | some index => data.relations.set! index observed
         | none => data.relations.push observed }
-    return (← distinguishPredicates data evidence.meanings, evidence)
+    return (← distinguishApplications data evidence.meanings, evidence)
 
 end SpytialLean
