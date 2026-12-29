@@ -102,9 +102,11 @@ theorem relationalize_relevant {subject : Expr} {i : InspectionContext}
     states a consequence of Γ. -/
 structure Sound (env : Environment) (Γ : LocalContext) (e : Expr)
     (I : RootedJsonDataInstance) (ι : Interpretation) : Prop where
+  vocabulary : MonadAttach.CanReturn (ι.vocabulary env Γ I)
+    (I.data.atoms.map (·.type), (ι.named I).map (·.1.name))
   atoms : ∀ a ∈ I.data.atoms, ∃ t, ι.atom? I a.id = some t ∧
     t.hasSorry = false ∧ a.namesLocal Γ t ∧
-    (∃ α, Kernel.check env Γ t = .ok α ∧ a.matchesType env Γ α) ∧
+    (∃ α, Kernel.check env Γ t = .ok α) ∧
     (t.isLit → (I.literal? a).isSome) ∧
     ∀ v, I.literal? a = some v → Kernel.isDefEqGuarded env Γ t v
   root : ∃ t α u, ι.atom? I I.root = some t ∧
@@ -117,12 +119,14 @@ private theorem checked_sound {env : Environment} {Γ : LocalContext} {e : Expr}
     (checked : MonadAttach.CanReturn (d.check env Γ e) ()) :
     Sound env Γ e d.rooted d.interpretation := by
   unfold ContextView.check at checked
-  obtain ⟨proofs, _, mc, ms, cc, cs, s, s', h⟩ := returns_bind checked
+  obtain ⟨names, hn, rest⟩ := returns_bind checked
+  obtain ⟨proofs, _, mc, ms, cc, cs, s, s', h⟩ := returns_bind rest
   dsimp only at h
   split at h
   case isFalse => cases h
   rename_i ok
-  obtain ⟨atoms, claims⟩ := Bool.and_eq_true_iff.mp ok
+  simp only [Bool.and_eq_true, beq_iff_eq] at ok
+  obtain ⟨⟨namesEq, atoms⟩, claims⟩ := ok
   have claim (q : Option Expr) (mem : q ∈ d.interpretation.claims env Γ e d.rooted) :
       ∃ P, q = some P ∧ Entails env Γ P := by
     have valid := (Array.all_eq_true_iff_forall_mem.mp claims) q mem
@@ -131,13 +135,14 @@ private theorem checked_sound {env : Environment} {Γ : LocalContext} {e : Expr}
     exact ⟨P, rfl, Γ.mkLambda Γ.getFVars p (generalizeNondepLet := true), type,
       hp, ht, he, hq⟩
   constructor
+  · exact namesEq ▸ hn
   · intro a ha
     have valid := Array.all_eq_true_iff_forall_mem.mp atoms a ha
     simp only [Option.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
       Option.all_eq_true] at valid
     obtain ⟨t, ht, ⟨⟨⟨⟨hp, named⟩, typed⟩, literal⟩, agrees⟩⟩ := valid
     refine ⟨t, ht, hp, named, ?_, ?_, agrees⟩
-    · simpa only [toOption_ok] using typed
+    · simpa only [Option.isSome_iff_exists, toOption_ok] using typed
     · intro h
       exact literal.resolve_left (by simp [h])
   · obtain ⟨P, h, proof⟩ := claim (d.interpretation.atom? d.rooted

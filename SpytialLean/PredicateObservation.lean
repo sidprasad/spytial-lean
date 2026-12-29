@@ -43,24 +43,37 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
     if proof.hasMVar then return none
     return some (← checkPredicateProof claim proof)
 
-/-- Keep short names until two applications of one head need distinguishing. -/
-private meta def distinguishApplications (data : JsonDataInstance)
-    (evidence : SelectorEvidence) : MetaM (JsonDataInstance × SelectorEvidence) := do
-  let mut meanings := evidence.meanings
-  if meanings.size < 2 then return (data, evidence)
-  let applications := meanings.toArray
-  for (key, decl) in applications do
-    unless applications.any (fun (k, other) => k != key && other.head.equal decl.head) do
-      continue
-    let fixed := mkAppN decl.head ((decl.arguments.takeWhile (·.isSome)).filterMap id)
-    unless fixed.isApp && !decl.head.isConstOf ``Eq do continue
-    let name ← predicateObservationName fixed
-    meanings := meanings.insert key { decl with name }
-  let relations := data.relations.map fun r =>
-    match meanings[r.id]? with
-    | some decl => { r with name := decl.name }
-    | none => r
-  return ({ data with relations }, { evidence with meanings })
+/-- A captured argument can follow a column. Show the intervening columns
+    as holes so the fixed input stays in the right position. -/
+public meta def RelationDecl.appliedName (decl : RelationDecl) : MetaM String := do
+  let fixed := decl.arguments.toList.reverse.dropWhile (·.isNone) |>.reverse
+  if fixed.all (·.isSome) then
+    return ← predicateObservationName (mkAppN decl.head (fixed.filterMap id).toArray)
+  let mut name := "@" ++ (← ppExpr decl.head).pretty
+  for arg in fixed do
+    let some x := arg | name := name ++ " _"; continue
+    let text := (← ppExpr x).pretty
+    name := name ++ " " ++ (if x.isAtomic then text else "(" ++ text ++ ")")
+  return name
+
+/-- Derive a selector from its Lean operation. Use the applied name on request
+    or when two applications of the same head need distinguishing. -/
+public meta def RelationDecl.selector (decl : RelationDecl) (meanings : RelationMeanings) :
+    MetaM String := do
+  if decl.observed || (!decl.head.isConstOf ``Eq && decl.arguments.any (·.isSome) &&
+      meanings.any (fun _ other => other.head.equal decl.head && other.arguments != decl.arguments)) then
+    return ← decl.appliedName
+  let some name ← (if decl.kind == .prop then propRelName? else relationHeadName?) decl.head
+    | throwError "spytial: unnamed relation {decl.head}"
+  return name
+
+private meta def distinguishApplications (data : JsonDataInstance) (meanings : RelationMeanings) :
+    MetaM JsonDataInstance := do
+  if meanings.size < 2 then return data
+  let relations ← data.relations.mapM fun r => do
+    let some decl := meanings[r.id]? | return r
+    return { r with name := ← decl.selector meanings }
+  return { data with relations }
 
 /-- Observe proof-backed membership over a fixed set of represented atoms.
 Missing proofs leave tuples absent. Constructor search uses the retained
@@ -68,7 +81,7 @@ evidence, so an omitted local hypothesis cannot leak back into the picture. -/
 public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
     MetaM (JsonDataInstance × SelectorEvidence) := do
   if predicates.isEmpty then
-    return ← distinguishApplications ctx.di ctx.evidence
+    return (← distinguishApplications ctx.di ctx.evidence.meanings, ctx.evidence)
   withoutModifyingState <| withNewMCtxDepth do
     let prepared ← preparePredicateEvidence ctx.evidence
     let mut data := ctx.di
@@ -82,7 +95,7 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let name ← predicateObservationName predicate
       let args := predicate.getAppArgs.map some ++ Array.replicate columns.size none
       let (id, meanings) ← relationIdFor evidence.meanings types
-        ⟨predicate.getAppFn, args, .prop, name⟩
+        ⟨predicate.getAppFn, args, .prop, true⟩
       evidence := { evidence with meanings }
       let existing := data.relations.findIdx? (·.id == id)
       let relation : JsonRelation := match existing with
@@ -108,6 +121,6 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       data := { data with relations := match existing with
         | some index => data.relations.set! index observed
         | none => data.relations.push observed }
-    distinguishApplications data evidence
+    return (← distinguishApplications data evidence.meanings, evidence)
 
 end SpytialLean

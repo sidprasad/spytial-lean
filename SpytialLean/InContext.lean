@@ -763,14 +763,6 @@ structure Interpretation where
   | "String" => (reify (α := String) d).toOption.map mkStrLit
   | _ => none
 
-/-- A named type contributes its short name to the datum. We can see the
-    original name or its unfolding. A type variable or arrow has no such name. -/
-@[expose] def JsonAtom.matchesType (a : JsonAtom) (env : Environment) (Γ : LocalContext)
-    (α : Expr) : Bool :=
-  let name := fun t : Expr => t.getAppFn.constName?.map shortName
-  name α == some a.type ||
-    (Kernel.whnf env Γ α).toOption.any fun t => (name t).all (· == a.type)
-
 /-- A bare variable must carry its actual local name. -/
 @[expose] def JsonAtom.namesLocal (a : JsonAtom) (Γ : LocalContext) : Expr → Bool
   | .fvar id => (Γ.find? id).any fun d => a.label == hypLabel d.userName
@@ -780,6 +772,21 @@ structure Interpretation where
   term id := v.prov[id]? <|> (v.evidence.terms.find? (·.2 == id)).map Prod.fst
   relations := v.evidence.meanings
   tables := v.evidence.tables
+
+/-- The records that stand for named Lean applications. -/
+@[expose] def Interpretation.named (ι : Interpretation) (I : RootedJsonDataInstance) :
+    Array (JsonRelation × RelationDecl) :=
+  I.data.relations.filterMap fun r => ι.relations[r.id]?.map (r, ·)
+
+/-- Recover the type tags and selectors from Lean. Only the IDs are inputs. -/
+def Interpretation.vocabulary (ι : Interpretation) (env : Environment) (Γ : LocalContext)
+    (I : RootedJsonDataInstance) : MetaM (Array String × Array String) :=
+  withEnv env <| withLCtx' Γ do
+    let types ← I.data.atoms.mapM fun a => do
+      let some t := ι.term a.id | throwError "spytial: unknown atom {a.id}"
+      sigOfType (← inferType t)
+    let names ← (ι.named I).mapM fun (_, decl) => decl.selector ι.relations
+    return (types, names)
 
 @[expose] def Interpretation.atom? (ι : Interpretation) (I : RootedJsonDataInstance) (id : String)
     (type? : Option String := none) : Option Expr := do
@@ -821,7 +828,7 @@ structure Interpretation where
 @[expose] def Interpretation.relationship? (ι : Interpretation) (env : Environment)
     (Γ : LocalContext) (r : JsonRelation) (row : JsonTuple) (args : Array Expr) : Option Expr := do
   if let some decl := ι.relations[r.id]? then
-    guard (r.name == decl.name && row.types == r.types && r.id == (← decl.id? env Γ r.types))
+    guard (row.types == r.types && r.id == (← decl.id? env Γ r.types))
     return ← decl.apply? env Γ args
   let owner ← args[0]?
   let ownerId ← row.atoms[0]?
@@ -913,6 +920,7 @@ private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
 def ContextView.check (v : ContextView) (env : Environment) (Γ : LocalContext)
     (subject : Expr) : MetaM Unit := do
   let claims := v.interpretation.claims env Γ subject v.rooted
+  let names ← v.interpretation.vocabulary env Γ v.rooted
   let proofs ← withLCtx Γ v.context.localInstances (proveClaims v claims)
   let xs := Γ.getFVars
   let valid := fun q => proofs[(⟨q⟩ : ExprStructEq)]?.any fun p =>
@@ -922,10 +930,10 @@ def ContextView.check (v : ContextView) (env : Environment) (Γ : LocalContext)
       (Kernel.isDefEqGuarded env {} statement) && isProposition env {} statement
   let denotes := fun (a : JsonAtom) => (v.interpretation.atom? v.rooted a.id).any fun t =>
     let literal := v.rooted.literal? a
-    !t.hasSorry && a.namesLocal Γ t &&
-      (Kernel.check env Γ t).toOption.any (a.matchesType env Γ) &&
+    !t.hasSorry && a.namesLocal Γ t && (Kernel.check env Γ t).toOption.isSome &&
       (!t.isLit || literal.isSome) && literal.all (Kernel.isDefEqGuarded env Γ t)
-  if v.data.atoms.all denotes && claims.all (·.any valid) then return ()
+  let reported := (v.data.atoms.map (·.type), (v.interpretation.named v.rooted).map (·.1.name))
+  if names == reported && v.data.atoms.all denotes && claims.all (·.any valid) then return ()
   else throw (.error .missing "spytial: the reported datum does not check")
 
 /-- Build the datum from the supplied knowledge, including any requested observations. -/

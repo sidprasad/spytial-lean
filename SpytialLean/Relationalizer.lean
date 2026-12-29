@@ -45,8 +45,8 @@ public meta structure RelationDecl where
   head : Expr
   arguments : Array (Option Expr)
   kind : CodomainKind
-  /-- The selector assigned to this operation, possibly shared by other declarations. -/
-  name : String
+  /-- Explicit predicate observations use the applied name, even in isolation. -/
+  observed : Bool := false
   deriving BEq
 
 public meta abbrev RelationMeanings := Std.HashMap String RelationDecl
@@ -941,7 +941,7 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
 
 /-- The unparameterized identity of a head, before fixing any arguments. -/
 public meta def headRelationId (head : Expr) (types : Array String) : MetaM String := do
-  let some id := (RelationDecl.mk head #[] .prop "").id? (← getEnv) (← getLCtx) types
+  let some id := (RelationDecl.mk head #[] .prop false).id? (← getEnv) (← getLCtx) types
     | throwError "spytial: could not identify the operation {head}"
   return id
 
@@ -953,7 +953,7 @@ public meta def relationIdFor (meanings : RelationMeanings) (types : Array Strin
     | throwError "spytial: could not identify the operation {decl.head}"
   if let some old := meanings[id]? then
     -- An explicit observation can give an existing relation its applied name.
-    unless { old with name := decl.name } == decl do
+    unless { old with observed := decl.observed } == decl do
       throwError "spytial: ambiguous relation for {decl.head}"
   return (id, meanings.insert id decl)
 
@@ -966,10 +966,7 @@ public meta def applicationRelationId (app : Expr) (types : Array String)
     | none => dataArgumentIndexesOf app
   let mut args := app.getAppArgs.map some
   for i in columns do args := args.set! i none
-  let head := app.getAppFn
-  let some name ← (if isFunction then relationHeadName? else propRelName?) head
-    | throwError "spytial: unnamed relation {head}"
-  let decl : RelationDecl := ⟨head, args, if isFunction then .data else .prop, name⟩
+  let decl : RelationDecl := ⟨app.getAppFn, args, if isFunction then .data else .prop, false⟩
   let (id, meanings) ← liftM <| relationIdFor (← get).meanings types decl
   modify fun s => { s with meanings }
   return id

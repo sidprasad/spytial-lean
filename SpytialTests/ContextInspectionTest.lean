@@ -747,8 +747,10 @@ private def U := Type
     let (_, some d) ← inspectInContext y | failure
     let #[atom] := d.data.atoms | failure
     unless atom.label == "y" do throwError "lost the inspected alias"
-    let atoms := #[{ atom with label := "x" }]
+    let atoms := #[{ atom with label := "z" }]
     rejectDatum { d with data := { d.data with atoms } } y "a different local name"
+    let atoms := #[{ atom with type := "Bool" }]
+    rejectDatum { d with data := { d.data with atoms } } y "a fixed type for a type variable"
   withLocalDeclD `x (mkConst ``Nat) fun x => do
     let (_, some d) ← inspectInContext x | failure
     let #[atom] := d.data.atoms | failure
@@ -869,6 +871,19 @@ private inductive Edge {step : Rel} (x y : Nat) : Prop where
         unless d.data.relations.any (fun r => r.id == id && r.name == name) do
           throwError "lost the identity of {p}"
         assertCount "implicit argument" d.data name count
+
+private opaque Mid : Nat → Rel → Nat → Prop
+
+-- A fixed argument after the first column must still distinguish applications.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x (mkConst ``Nat) fun x => do
+  withLocalDeclD `y (mkConst ``Nat) fun y => do
+    let mid := mkConst ``Mid
+    withLocalDeclD `h (mkApp3 mid x (mkConst ``Nat.le) y) fun _ => do
+    withLocalDeclD `k (mkApp3 mid y (mkConst ``Nat.lt) x) fun _ => do
+      let (_, some d) ← inspectInContext x | failure
+      let #[a, b] := d.data.relations | failure
+      if a.id == b.id || a.name == b.name then throwError "lost the middle argument"
 
 private structure Fields where
   pred : Nat → Prop
