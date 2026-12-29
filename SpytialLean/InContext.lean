@@ -743,8 +743,8 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
     witnesses := i.witnesses.filter fun w =>
       (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
 
-/-- What the atoms and relation symbols stand for in Lean. This contains no proofs.
-    A term is looked up by atom ID, independently of the tuple in which it occurs. -/
+/-- What the atoms and relation symbols stand for in Lean. An atom has one term
+    throughout the instance. Reading a tuple is independent of the proof search. -/
 structure Interpretation where
   term : String → Option Expr
   relations : RelationMeanings
@@ -828,7 +828,7 @@ def Interpretation.vocabulary (ι : Interpretation) (env : Environment) (Γ : Lo
 @[expose] def Interpretation.relationship? (ι : Interpretation) (env : Environment)
     (Γ : LocalContext) (r : JsonRelation) (row : JsonTuple) (args : Array Expr) : Option Expr := do
   if let some decl := ι.relations[r.id]? then
-    guard (row.types == r.types && r.id == (← decl.id? env Γ r.types))
+    guard (row.types == r.types && r.types == decl.types && r.id == (← decl.id? env Γ))
     return ← decl.apply? env Γ args
   let owner ← args[0]?
   let ownerId ← row.atoms[0]?

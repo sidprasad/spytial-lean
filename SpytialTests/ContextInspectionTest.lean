@@ -770,6 +770,7 @@ private def U := Type
     withLetDecl `count nat sum fun _ => do
       let (_, some v) ← inspectInContext s {} { simplify := true } | failure
       let .ok "n + 1" := reify (α := String) v.rooted | throwError "rewrote a string literal"
+      unless v.data.atoms.any (·.label == "count") do throwError "lost the name of the sum"
       assertCount "relation on the string" v.data "R" 1
       let atoms := v.data.atoms.map fun a =>
         if a.id == v.rooted.root then { a with label := "\"count\"" } else a
@@ -846,14 +847,17 @@ private inductive Reach (r : Rel) : Nat → Nat → Prop where
             rejectRow v x (← predicateObservationName pr) t
             rejectRow v x name { t with atoms := t.atoms.reverse }
 
-private inductive Edge {step : Rel} (x y : Nat) : Prop where
-  | intro : step x y → Edge (step := step) x y
+private def Endpoint (_ : Rel) := Nat
 
--- Both fixed parameters are closed and implicit. Neither the selector nor the
--- identity of a relation should depend on which other relations are present.
+private inductive Edge {step : Rel} (p : Endpoint step → Nat → Prop) (x y : Nat) : Prop where
+  | intro : step x y → p x y → Edge (step := step) p x y
+
+-- Both applications print alike by default. The fixed input's type mentions
+-- the hidden parameter even though its value cannot be inferred from it.
 #eval show Lean.Elab.TermElabM Unit from do
-  let le := mkApp (mkConst ``Edge) (mkConst ``Nat.le)
-  let lt := mkApp (mkConst ``Edge) (mkConst ``Nat.lt)
+  let edge := fun step => mkApp2 (mkConst ``Edge) (mkConst step) (mkConst ``Nat.le)
+  let le := edge ``Nat.le
+  let lt := edge ``Nat.lt
   withLocalDeclD `x (mkConst ``Nat) fun x => do
   withLocalDeclD `y (mkConst ``Nat) fun y => do
     let single := fun p => withLocalDeclD `h (mkApp2 p x y) fun _ => do
@@ -867,23 +871,27 @@ private inductive Edge {step : Rel} (x y : Nat) : Prop where
     withLocalDeclD `hn (mkNot (mkApp2 lt x y)) fun _ => do
       let (_, some d) ← inspectInContext x {} {} #[] #[lt] | failure
       for (p, id, count) in [(le, leId, 1), (lt, ltId, 0)] do
-        let name ← predicateObservationName p
+        let name ← predicateObservationName p d.evidence.meanings
         unless d.data.relations.any (fun r => r.id == id && r.name == name) do
           throwError "lost the identity of {p}"
         assertCount "implicit argument" d.data name count
 
-private opaque Mid : Nat → Rel → Nat → Prop
+private opaque Mid {α : Type} : α → (α → α → Prop) → α → Prop
 
 -- A fixed argument after the first column must still distinguish applications.
 #eval show Lean.Elab.TermElabM Unit from do
   withLocalDeclD `x (mkConst ``Nat) fun x => do
   withLocalDeclD `y (mkConst ``Nat) fun y => do
-    let mid := mkConst ``Mid
-    withLocalDeclD `h (mkApp3 mid x (mkConst ``Nat.le) y) fun _ => do
+    let mid := mkApp (mkConst ``Mid) (mkConst ``Nat)
+    let atX := mkApp2 mid x (mkConst ``Nat.le)
+    withLocalDeclD `h (mkApp atX y) fun _ => do
+    let (_, some d) ← inspectInContext x {} {} #[] #[atX] | failure
+    assertCount "a unary observation keeps the binary selector" d.data "Mid" 1
     withLocalDeclD `k (mkApp3 mid y (mkConst ``Nat.lt) x) fun _ => do
       let (_, some d) ← inspectInContext x | failure
       let #[a, b] := d.data.relations | failure
       if a.id == b.id || a.name == b.name then throwError "lost the middle argument"
+      unless [a, b].all (·.name.startsWith "@Mid Nat _ ") do throwError "incorrect slot order"
 
 private structure Fields where
   pred : Nat → Prop

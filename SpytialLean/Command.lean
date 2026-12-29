@@ -446,7 +446,8 @@ private meta def contextProps (subject : Expr) (view : ContextView)
     |>.setObjVal! "identities" (toJson identities)
     |>.setObjVal! "localContext" (toJson context)
     |>.setObjVal! "observations" (toJson ((← observations.mapM fun e =>
-        return (← ppExpr e.getAppFn).pretty) ++ (← predicates.mapM fun p => liftM (predicateObservationName p))))
+        return (← ppExpr e.getAppFn).pretty) ++ (← predicates.mapM fun p =>
+          liftM (predicateObservationName p view.evidence.meanings))))
   let propositions ← withLCtx view.context.scope view.context.localInstances do
     view.context.proofs.mapM fun proof => do instantiateMVars (← inferType proof)
   return { props, propositions }

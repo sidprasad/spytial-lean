@@ -7,18 +7,6 @@ namespace SpytialLean
 
 open Lean Meta
 
-/-- An observed predicate is an applied Lean term: its captured parameters are
-fixed, and only its remaining arguments become columns. -/
-public meta def predicateObservationName (predicate : Expr) : MetaM String := do
-  -- Lean normally hides implicit arguments. Show a fixed parameter when the
-  -- remaining arguments do not determine it, even if it is implicit.
-  if predicate.isApp then
-    let info := (← getFunInfo predicate.getAppFn).paramInfo
-    for i in [:min info.size predicate.getAppNumArgs] do
-      if !info[i]!.isExplicit && !info.any (·.backDeps.contains i) then
-        return (← withOptions (pp.explicit.set · true) (ppExpr predicate)).pretty
-  return (← ppExpr predicate).pretty
-
 private meta def predicateConstructors (predicate : Expr) : MetaM (List Name) := do
   forallTelescopeReducing (← inferType predicate) fun args _ => do
     let claim ← whnf (mkAppN predicate args)
@@ -43,29 +31,54 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
     if proof.hasMVar then return none
     return some (← checkPredicateProof claim proof)
 
-/-- A captured argument can follow a column. Show the intervening columns
-    as holes so the fixed input stays in the right position. -/
-public meta def RelationDecl.appliedName (decl : RelationDecl) : MetaM String := do
-  let fixed := decl.arguments.toList.reverse.dropWhile (·.isNone) |>.reverse
+private meta def fixedInputs (decl : RelationDecl) : List (Option Expr) :=
+  decl.arguments.toList.reverse.dropWhile (·.isNone) |>.reverse
+
+/-- A captured argument can follow a column. Show intervening columns as holes. -/
+private meta def appliedName (decl : RelationDecl) : MetaM String := do
+  let fixed := fixedInputs decl
   if fixed.all (·.isSome) then
-    return ← predicateObservationName (mkAppN decl.head (fixed.filterMap id).toArray)
-  let mut name := "@" ++ (← ppExpr decl.head).pretty
+    let app := mkAppN decl.head (fixed.filterMap id).toArray
+    if app.isApp then
+      let info ← getFunInfoNArgs decl.head fixed.length
+      unless info.paramInfo.any (·.isExplicit) do
+        return (← withOptions (pp.explicit.set · true) (ppExpr app)).pretty
+    return (← ppExpr app).pretty
+  let head := (← ppExpr decl.head).pretty
+  let mut name := if head.startsWith "@" then head else "@" ++ head
   for arg in fixed do
-    let some x := arg | name := name ++ " _"; continue
-    let text := (← ppExpr x).pretty
-    name := name ++ " " ++ (if x.isAtomic then text else "(" ++ text ++ ")")
+    match arg with
+    | none => name := name ++ " _"
+    | some x =>
+      let text := (← ppExpr x).pretty
+      name := name ++ " " ++ (if x.isAtomic then text else "(" ++ text ++ ")")
   return name
 
-/-- Derive a selector from its Lean operation. Use the applied name on request
-    or when two applications of the same head need distinguishing. -/
+/-- Keep a short name when possible. Two different applications can print
+    identically even when a later argument's type mentions the hidden parameter. -/
 public meta def RelationDecl.selector (decl : RelationDecl) (meanings : RelationMeanings) :
     MetaM String := do
-  if decl.observed || (!decl.head.isConstOf ``Eq && decl.arguments.any (·.isSome) &&
-      meanings.any (fun _ other => other.head.equal decl.head && other.arguments != decl.arguments)) then
-    return ← decl.appliedName
-  let some name ← (if decl.kind == .prop then propRelName? else relationHeadName?) decl.head
-    | throwError "spytial: unnamed relation {decl.head}"
+  -- Ordinary overloads with different columns share the short selector.
+  let competes := fun other : RelationDecl =>
+    (decl.observed || decl.types == other.types) &&
+    (if other.head == decl.head then fixedInputs other != fixedInputs decl
+     else decl.head.constName?.any other.head.isConstOf)
+  if !decl.observed && (decl.head.isConstOf ``Eq || !meanings.any (fun _ d => competes d)) then
+    let some name ← (if decl.kind == .prop then propRelName? else relationHeadName?) decl.head
+      | throwError "spytial: unnamed relation {decl.head}"
+    return name
+  let name ← appliedName decl
+  for (_, other) in meanings do
+    unless competes other do continue
+    if name == (← appliedName other) then
+      return ← withOptions (fun o => pp.universes.set (pp.explicit.set o true) true)
+        (appliedName decl)
   return name
+
+/-- Only fixed inputs belong in the observed predicate's name. -/
+public meta def predicateObservationName (predicate : Expr) (meanings : RelationMeanings := {}) :
+    MetaM String :=
+  RelationDecl.selector ⟨predicate.getAppFn, predicate.getAppArgs.map some, .prop, #[], true⟩ meanings
 
 private meta def distinguishApplications (data : JsonDataInstance) (meanings : RelationMeanings) :
     MetaM JsonDataInstance := do
@@ -94,8 +107,8 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let types ← kind.domains.mapM sigOfType
       let name ← predicateObservationName predicate
       let args := predicate.getAppArgs.map some ++ Array.replicate columns.size none
-      let (id, meanings) ← relationIdFor evidence.meanings types
-        ⟨predicate.getAppFn, args, .prop, true⟩
+      let (id, meanings) ← relationIdFor evidence.meanings
+        ⟨predicate.getAppFn, args, .prop, types, true⟩
       evidence := { evidence with meanings }
       let existing := data.relations.findIdx? (·.id == id)
       let relation : JsonRelation := match existing with

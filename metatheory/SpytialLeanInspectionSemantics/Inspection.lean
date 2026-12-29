@@ -97,9 +97,9 @@ theorem relationalize_relevant {subject : Expr} {i : InspectionContext}
   ∃ proof type, proof.hasSorry = false ∧ Kernel.check env {} proof = .ok type ∧
     Kernel.isDefEqGuarded env {} statement type ∧ isProposition env {} statement
 
-/-- Every atom denotes a Lean term in Γ. Where the instance gives a literal value,
-    the term agrees with the decoder. The root denotes e and every ordered tuple
-    states a consequence of Γ. -/
+/-- From the IDs alone, the interpretation recovers the type tags and named selectors.
+    Each atom has one Lean term in Γ, agreeing with any literal value in the datum.
+    The root denotes e and every ordered tuple states a consequence of Γ. -/
 structure Sound (env : Environment) (Γ : LocalContext) (e : Expr)
     (I : RootedJsonDataInstance) (ι : Interpretation) : Prop where
   vocabulary : MonadAttach.CanReturn (ι.vocabulary env Γ I)

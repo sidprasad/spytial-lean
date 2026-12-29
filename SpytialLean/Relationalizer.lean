@@ -45,6 +45,7 @@ public meta structure RelationDecl where
   head : Expr
   arguments : Array (Option Expr)
   kind : CodomainKind
+  types : Array String
   /-- Explicit predicate observations use the applied name, even in isolation. -/
   observed : Bool := false
   deriving BEq
@@ -912,7 +913,7 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
     the start of Γ so that shadowing and fresh variable IDs cannot conflate parameters.
     Only the declaration itself, never this string, is applied to the columns. -/
 @[expose] public meta def RelationDecl.id? (decl : RelationDecl) (env : Environment)
-    (Γ : LocalContext) (types : Array String) : Option String := do
+    (Γ : LocalContext) : Option String := do
   -- Ignore binder names (including generated macro scopes) and annotations.
   let rec eraseBinderNames : Expr → Expr
     | .app f a => .app (eraseBinderNames f) (eraseBinderNames a)
@@ -932,7 +933,7 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
         let d ← Γ.find? id
         pure #["fvar", toString d.index, d.userName.toString]
     | e => pure #["expr", key e]
-  let base := "lean:head:" ++ (toJson (head ++ types)).compress
+  let base := "lean:head:" ++ (toJson (head ++ decl.types)).compress
   -- Closed implicit arguments can change the truth of a predicate too.
   let mut fixed := #[]
   for arg in decl.arguments, i in [:decl.arguments.size] do
@@ -941,15 +942,15 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
 
 /-- The unparameterized identity of a head, before fixing any arguments. -/
 public meta def headRelationId (head : Expr) (types : Array String) : MetaM String := do
-  let some id := (RelationDecl.mk head #[] .prop false).id? (← getEnv) (← getLCtx) types
+  let some id := (RelationDecl.mk head #[] .prop types false).id? (← getEnv) (← getLCtx)
     | throwError "spytial: could not identify the operation {head}"
   return id
 
 /-- Preserve different instantiations even when they have the same selector, inputs
     and column types. Compare the full Lean declarations, including implicit arguments. -/
-public meta def relationIdFor (meanings : RelationMeanings) (types : Array String)
+public meta def relationIdFor (meanings : RelationMeanings)
     (decl : RelationDecl) : MetaM (String × RelationMeanings) := do
-  let some id := decl.id? (← getEnv) (← getLCtx) types
+  let some id := decl.id? (← getEnv) (← getLCtx)
     | throwError "spytial: could not identify the operation {decl.head}"
   if let some old := meanings[id]? then
     -- An explicit observation can give an existing relation its applied name.
@@ -966,8 +967,8 @@ public meta def applicationRelationId (app : Expr) (types : Array String)
     | none => dataArgumentIndexesOf app
   let mut args := app.getAppArgs.map some
   for i in columns do args := args.set! i none
-  let decl : RelationDecl := ⟨app.getAppFn, args, if isFunction then .data else .prop, false⟩
-  let (id, meanings) ← liftM <| relationIdFor (← get).meanings types decl
+  let decl : RelationDecl := ⟨app.getAppFn, args, if isFunction then .data else .prop, types, false⟩
+  let (id, meanings) ← liftM <| relationIdFor (← get).meanings decl
   modify fun s => { s with meanings }
   return id
 
