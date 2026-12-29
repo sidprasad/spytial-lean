@@ -97,12 +97,15 @@ theorem relationalize_relevant {subject : Expr} {i : InspectionContext}
   ∃ proof type, proof.hasSorry = false ∧ Kernel.check env {} proof = .ok type ∧
     Kernel.isDefEqGuarded env {} statement type ∧ isProposition env {} statement
 
-/-- A single interpretation of the final instance. Every atom denotes a Lean
-    term in Γ, the root denotes e, and each ordered tuple states a consequence of Γ. -/
+/-- Every atom denotes a Lean term in Γ. Where the instance gives a literal value,
+    the term agrees with the decoder. The root denotes e and every ordered tuple
+    states a consequence of Γ. -/
 structure Sound (env : Environment) (Γ : LocalContext) (e : Expr)
     (I : RootedJsonDataInstance) (ι : Interpretation) : Prop where
   atoms : ∀ a ∈ I.data.atoms, ∃ t, ι.term a.id = some t ∧ t.hasSorry = false ∧
-    ∃ α, Kernel.check env Γ t = .ok α
+    (∃ α, Kernel.check env Γ t = .ok α) ∧
+    (t.isLit → (I.literal? a).isSome) ∧
+    ∀ v, I.literal? a = some v → Kernel.isDefEqGuarded env Γ t v
   root : ∃ t α u, ι.atom? I I.root = some t ∧
     Entails env Γ (mkApp3 (mkConst ``Eq [u]) α e t)
   tuples : ∀ r ∈ I.data.relations, ∀ row ∈ r.tuples,
@@ -127,8 +130,15 @@ private theorem checked_sound {env : Environment} {Γ : LocalContext} {e : Expr}
     exact ⟨P, rfl, Γ.mkLambda Γ.getFVars p (generalizeNondepLet := true), type,
       hp, ht, he, hq⟩
   constructor
-  · simpa only [ContextView.rooted, Array.all_eq_true_iff_forall_mem, Option.any_eq_true,
-      Bool.and_eq_true, Bool.not_eq_true', Option.isSome_iff_exists, toOption_ok] using atoms
+  · intro a ha
+    have valid := Array.all_eq_true_iff_forall_mem.mp atoms a ha
+    simp only [Option.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+      Option.all_eq_true] at valid
+    obtain ⟨t, ht, ⟨⟨⟨hp, typed⟩, literal⟩, agrees⟩⟩ := valid
+    refine ⟨t, ht, hp, ?_, ?_, agrees⟩
+    · simpa only [Option.isSome_iff_exists, toOption_ok] using typed
+    · intro h
+      exact literal.resolve_left (by simp [h])
   · obtain ⟨P, h, proof⟩ := claim (d.interpretation.atom? d.rooted
       d.rooted.root >>= Interpretation.equation? env Γ e) (by simp [Interpretation.claims])
     obtain ⟨t, ht, eq⟩ := Option.bind_eq_some_iff.mp h

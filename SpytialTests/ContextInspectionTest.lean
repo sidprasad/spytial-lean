@@ -738,6 +738,40 @@ private meta def rejectRow (v : ContextView) (x : Expr) (name : String) (row : J
     if r.name == name then { r with tuples := #[row] } else r
   rejectDatum { v with data := { v.data with relations } } x s!"a false tuple in {name}"
 
+-- A name for a sum must never rewrite text inside a literal.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  let str := mkConst ``String
+  withLocalDeclD `n nat fun n => do
+  withLocalDeclD `s str fun s => do
+  withLocalDeclD `R (← mkArrow str (← mkArrow nat (mkSort .zero))) fun r => do
+    let sum ← mkAppM ``HAdd.hAdd #[n, mkRawNatLit 1]
+    withLocalDeclD `hs (← mkEq s (mkStrLit "n + 1")) fun _ => do
+    withLocalDeclD `h (mkApp2 r s sum) fun _ => do
+    withLetDecl `count nat sum fun _ => do
+      let (_, some v) ← inspectInContext s {} { simplify := true } | failure
+      let .ok "n + 1" := reify (α := String) v.rooted | throwError "rewrote a string literal"
+      assertCount "relation on the string" v.data "R" 1
+      let atoms := v.data.atoms.map fun a =>
+        if a.id == v.rooted.root then { a with label := "\"count\"" } else a
+      rejectDatum { v with data := { v.data with atoms } } s "a changed literal"
+
+private inductive Holds : Nat → Bool → Prop where
+  | yes (n : Nat) : Holds n true
+
+private instance (n : Nat) (b : Bool) : Decidable (Holds n b) :=
+  match b with
+  | true => isTrue (.yes n)
+  | false => isFalse (by intro h; cases h)
+
+-- The decision supplies a proof even though the predicate is open in n.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `n (mkConst ``Nat) fun n => do
+    let e ← withLocalDeclD `b (mkConst ``Bool) fun b =>
+      mkLambdaFVars #[b] (mkApp2 (mkConst ``Holds) n b)
+    let (_, some v) ← inspectInContext e | failure
+    assertCount "open predicate table" v.data "maps" 1
+
 -- A relation parameter is fixed even when its type is abbreviated.
 private abbrev Rel := Nat → Nat → Prop
 private inductive Reach (r : Rel) : Nat → Nat → Prop where
@@ -790,6 +824,32 @@ private inductive Reach (r : Rel) : Nat → Nat → Prop where
             let some t := (tuples v.data name)[0]? | throwError "missing pair for s"
             rejectRow v x (← predicateObservationName pr) t
             rejectRow v x name { t with atoms := t.atoms.reverse }
+
+private inductive Edge {step : Rel} (x y : Nat) : Prop where
+  | intro : step x y → Edge (step := step) x y
+
+-- Both fixed parameters are closed and implicit. Neither the selector nor the
+-- identity of a relation should depend on which other relations are present.
+#eval show Lean.Elab.TermElabM Unit from do
+  let le := mkApp (mkConst ``Edge) (mkConst ``Nat.le)
+  let lt := mkApp (mkConst ``Edge) (mkConst ``Nat.lt)
+  withLocalDeclD `x (mkConst ``Nat) fun x => do
+  withLocalDeclD `y (mkConst ``Nat) fun y => do
+    let single := fun p => withLocalDeclD `h (mkApp2 p x y) fun _ => do
+      let (_, some d) ← inspectInContext x | failure
+      let #[r] := d.data.relations | failure
+      return r.id
+    let leId ← single le
+    let ltId ← single lt
+    if leId == ltId then throwError "same ID for different implicit parameters"
+    withLocalDeclD `h (mkApp2 le x y) fun _ => do
+    withLocalDeclD `hn (mkNot (mkApp2 lt x y)) fun _ => do
+      let (_, some d) ← inspectInContext x {} {} #[] #[lt] | failure
+      for (p, id, count) in [(le, leId, 1), (lt, ltId, 0)] do
+        let name ← predicateObservationName p
+        unless d.data.relations.any (fun r => r.id == id && r.name == name) do
+          throwError "lost the identity of {p}"
+        assertCount "implicit argument" d.data name count
 
 private structure Fields where
   pred : Nat → Prop

@@ -117,6 +117,7 @@ public meta structure WalkState where
   provenance : Provenance := {}
   meanings : RelationMeanings := {}
   tables : FieldTables := {}
+  tableProofs : Array Expr := #[]
   /-- One observation input per represented atom, including symbolic holes and
       custom roots. The first term for a merged atom is retained. -/
   observationTerms : Array (Expr × String) := #[]
@@ -842,16 +843,19 @@ private meta def decidableFor? (p : Expr) : MetaM (Option (Expr × Expr)) := do
   let p ← Meta.whnf p
   return (← Meta.synthInstance? (← mkAppM ``Decidable #[p])).map ((p, ·))
 
-/-- Decide a closed proposition: `whnf` the `Decidable` instance to a
-    constructor, compiled `decide p` when that sticks. `none` is undecided,
-    never a guess. -/
-private meta def decideProp? (p : Expr) : MetaM (Option Bool) := do
+/-- Keep the proof when reduction gives `isTrue`, including at an open term.
+    Compiled evaluation supplies only a verdict. Its rows still need a proof. -/
+private meta def decideProp? (claim : Expr) : MetaM (Option (Bool × Option Expr)) := do
   try
-    let some (p, inst) ← decidableFor? p | return none
-    match (← Meta.whnf inst).getAppFn with
-    | .const ``Decidable.isTrue _ => return some true
-    | .const ``Decidable.isFalse _ => return some false
-    | _ => evalBool? (← mkAppOptM ``Decidable.decide #[some p, some inst])
+    let some (p, inst) ← decidableFor? claim | return none
+    let decision ← Meta.whnf inst
+    match decision.getAppFn with
+    | .const ``Decidable.isTrue _ =>
+      return some (true, some (mkExpectedPropHint decision.appArg! claim))
+    | .const ``Decidable.isFalse _ => return some (false, none)
+    | _ =>
+      let result ← evalBool? (← mkAppOptM ``Decidable.decide #[some p, some inst])
+      return result.map (·, none)
   catch _ => return none
 
 /-- Whether an application argument is elaboration-only: a proof, a type or
@@ -907,21 +911,30 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
     Only the declaration itself, never this string, is applied to the columns. -/
 @[expose] public meta def RelationDecl.id? (decl : RelationDecl) (env : Environment)
     (Γ : LocalContext) (types : Array String) : Option String := do
-  let key (e : Expr) := toString (if e.hasFVar then e.abstract Γ.getFVars.reverse else e)
-  let (head, ty) ← match decl.head with
-    | .const name _ => pure (#["const", name.toString], (← env.find? name).type)
+  -- Ignore binder names (including generated macro scopes) and annotations.
+  let rec eraseBinderNames : Expr → Expr
+    | .app f a => .app (eraseBinderNames f) (eraseBinderNames a)
+    | .lam _ t e b => .lam .anonymous (eraseBinderNames t) (eraseBinderNames e) b
+    | .forallE _ t e b => .forallE .anonymous (eraseBinderNames t) (eraseBinderNames e) b
+    | .letE _ t v e b => .letE .anonymous (eraseBinderNames t) (eraseBinderNames v) (eraseBinderNames e) b
+    | .proj n i e => .proj n i (eraseBinderNames e)
+    | .mdata _ e => eraseBinderNames e
+    | e => e
+  let key (e : Expr) := toString <| eraseBinderNames <|
+    if e.hasFVar then e.abstract Γ.getFVars.reverse else e
+  let head ← match decl.head with
+    | .const name _ => do
+        guard (env.contains name)
+        pure #["const", key decl.head]
     | .fvar id => do
         let d ← Γ.find? id
-        pure (#["fvar", toString d.index, d.userName.toString], d.type)
-    | e => pure (#["expr", key e], ← (Kernel.check env Γ e).toOption)
+        pure #["fvar", toString d.index, d.userName.toString]
+    | e => pure #["expr", key e]
   let base := "lean:head:" ++ (toJson (head ++ types)).compress
-  let mut ty := ty
+  -- Closed implicit arguments can change the truth of a predicate too.
   let mut fixed := #[]
   for arg in decl.arguments, i in [:decl.arguments.size] do
-    if let some x := arg then
-      if x.hasFVar || !ty.isForall || ty.binderInfo.isExplicit then
-        fixed := fixed.push (i, key x)
-    if ty.isForall then ty := ty.bindingBody!
+    if let some x := arg then fixed := fixed.push (i, key x)
   return if fixed.isEmpty then base else base ++ "@" ++ (toJson fixed).compress
 
 /-- The unparameterized identity of a head, before fixing any arguments. -/
@@ -934,13 +947,11 @@ public meta def headRelationId (head : Expr) (types : Array String) : MetaM Stri
     and column types. Compare the full Lean declarations, including implicit arguments. -/
 public meta def relationIdFor (meanings : RelationMeanings) (types : Array String)
     (decl : RelationDecl) : MetaM (String × RelationMeanings) := do
-  let some base := decl.id? (← getEnv) (← getLCtx) types
+  let some id := decl.id? (← getEnv) (← getLCtx) types
     | throwError "spytial: could not identify the operation {decl.head}"
-  let mut id := base
-  for i in [:meanings.size] do
-    let some old := meanings[id]? | break
-    if old == decl then return (id, meanings)
-    id := s!"{base}:{i + 1}"
+  if let some old := meanings[id]? then
+    unless old == decl do throwError "spytial: ambiguous relation for {decl.head}"
+    return (id, meanings)
   return (id, meanings.insert id decl)
 
 /-- For a unary observation only the observed argument varies. All other
@@ -1683,10 +1694,13 @@ private meta def tabulate? (cfg : WalkConfig) (recurse : Expr → StateT WalkSta
     -- decide every point before walking any atom: an undecided point bails
     -- without a trace
     let mut holds := #[]
+    let mut proofs := #[]
     for pt in points do
-      let some verdict ← decideProp? (mkAppN fn (pick columns pt)) | return false
-      if verdict then holds := holds.push pt
-    modify (·.addRelation relName types relationId)
+      let some (yes, proof?) ← decideProp? (mkAppN fn (pick columns pt)) | return false
+      if yes then holds := holds.push pt
+      if let some proof := proof? then proofs := proofs.push proof
+    modify fun s => { s.addRelation relName types relationId with
+      tableProofs := s.tableProofs ++ proofs }
     -- walk only elements a true tuple names; the two-pass reference prunes
     -- orphans
     let mut ids := columns.map (·.map fun _ => (none : Option String))
@@ -2050,7 +2064,8 @@ public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := 
       meanings := state.meanings
       tables := state.tables
       usesCustom := !state.customSeen.isEmpty
-      proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
+      proofs := state.tableProofs ++
+        observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Walk an expression and produce a complete data instance, keeping the
     subterm each atom was walked from (see `Provenance`).

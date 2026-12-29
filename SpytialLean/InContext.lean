@@ -2,6 +2,7 @@ module
 
 public meta import SpytialLean.Context
 public meta import SpytialLean.Relationalizer
+public meta import SpytialLean.ReifyCore
 public meta import SpytialLean.PredicateObservation
 public meta import SpytialLean.SelectorElab
 
@@ -151,7 +152,9 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
       if ← isPrimitiveLabelType declaration.type then
         unless state.generatedAtoms.contains atomId do continue
         let some atom := state.atoms.find? (·.id == atomId) | continue
-        generatedRenames := generatedRenames.insert atom.label (toString userName)
+        -- Only placeholder tokens stand for other atoms in generated expressions.
+        if state.generatedLabels.contains atom.label then
+          generatedRenames := generatedRenames.insert atom.label (toString userName)
       labels := labels.insert atomId (toString userName)
   if let .fvar fvarId := selected then
     let declaration ← fvarId.getDecl
@@ -160,11 +163,13 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
       if !userName.isAnonymous && !userName.hasMacroScopes then
         labels := labels.insert rootId (toString userName)
   return { state with atoms := state.atoms.map fun atom =>
-    let rewritten := generatedRenames.toArray.foldl
-      (fun label (generated, contextual) => label.replace generated contextual) atom.label
     match labels[atom.id]? with
     | some label => { atom with label }
-    | none => { atom with label := rewritten } }
+    | none =>
+      if !state.generatedAtoms.contains atom.id then atom else
+        let label := generatedRenames.toArray.foldl
+          (fun text (token, name) => text.replace token name) atom.label
+        { atom with label } }
 
 private meta def contextArgument (cfg : WalkConfig) (argument : Expr) :
     MetaM Expr :=
@@ -515,7 +520,7 @@ private meta def relationalizeContextInspection (context : InspectionContext)
         meanings := state.meanings
         tables := state.tables
         usesCustom := !state.customSeen.isEmpty
-        proofs := context.proofs ++
+        proofs := context.proofs ++ state.tableProofs ++
           config.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Translate context knowledge, preserving the original data/provenance API. -/
@@ -742,6 +747,16 @@ structure Interpretation where
 @[expose] def ContextView.rooted (v : ContextView) : RootedJsonDataInstance :=
   ⟨v.inspection.root, v.data⟩
 
+/-- Read literal values from the returned instance using the same decoders as
+    `reify`. Other atoms can carry symbolic labels, including names of locals. -/
+@[expose] def RootedJsonDataInstance.literal? (I : RootedJsonDataInstance) (a : JsonAtom) :
+    Option Expr :=
+  let d := { I with root := a.id }
+  match a.type with
+  | "Nat" => (reify (α := Nat) d).toOption.map mkRawNatLit
+  | "String" => (reify (α := String) d).toOption.map mkStrLit
+  | _ => none
+
 @[expose] def ContextView.interpretation (v : ContextView) : Interpretation where
   term id := v.prov[id]? <|> (v.evidence.terms.find? (·.2 == id)).map Prod.fst
   relations := v.evidence.meanings
@@ -786,11 +801,7 @@ structure Interpretation where
 @[expose] def Interpretation.relationship? (ι : Interpretation) (env : Environment)
     (Γ : LocalContext) (r : JsonRelation) (row : JsonTuple) (args : Array Expr) : Option Expr := do
   if let some decl := ι.relations[r.id]? then
-    let base ← decl.id? env Γ r.types
-    guard (row.types == r.types)
-    if r.id != base then
-      let i ← (r.id.dropPrefix? (base ++ ":")) >>= (·.toNat?)
-      guard (0 < i && i < ι.relations.size && ι.relations.contains base)
+    guard (row.types == r.types && r.id == (← decl.id? env Γ r.types))
     return ← decl.apply? env Γ args
   let owner ← args[0]?
   let ownerId ← row.atoms[0]?
@@ -890,7 +901,9 @@ def ContextView.check (v : ContextView) (env : Environment) (Γ : LocalContext)
     !proof.hasSorry && (Kernel.check env {} proof).toOption.any
       (Kernel.isDefEqGuarded env {} statement) && isProposition env {} statement
   let denotes := fun (a : JsonAtom) => v.interpretation.term a.id |>.any fun t =>
-    !t.hasSorry && (Kernel.check env Γ t).toOption.isSome
+    let literal := v.rooted.literal? a
+    !t.hasSorry && (Kernel.check env Γ t).toOption.isSome &&
+      (!t.isLit || literal.isSome) && literal.all (Kernel.isDefEqGuarded env Γ t)
   if v.data.atoms.all denotes && claims.all (·.any valid) then return ()
   else throw (.error .missing "spytial: the reported datum does not check")
 

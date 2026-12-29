@@ -10,6 +10,13 @@ open Lean Meta
 /-- An observed predicate is an applied Lean term: its captured parameters are
 fixed, and only its remaining arguments become columns. -/
 public meta def predicateObservationName (predicate : Expr) : MetaM String := do
+  -- Lean normally hides implicit arguments. Show a fixed parameter when the
+  -- remaining arguments do not determine it, even if it is implicit.
+  if predicate.isApp then
+    let info := (← getFunInfo predicate.getAppFn).paramInfo
+    for i in [:min info.size predicate.getAppNumArgs] do
+      if !info[i]!.isExplicit && !info.any (·.backDeps.contains i) then
+        return (← withOptions (pp.explicit.set · true) (ppExpr predicate)).pretty
   return (← ppExpr predicate).pretty
 
 private meta def predicateConstructors (predicate : Expr) : MetaM (List Name) := do
@@ -46,13 +53,8 @@ private meta def distinguishApplications (data : JsonDataInstance)
     unless applications.any (fun (id, other) => id != r.id && other.head.equal decl.head) do
       return r
     let fixed := mkAppN decl.head ((decl.arguments.takeWhile (·.isSome)).filterMap id)
-    unless fixed.isApp do return r
-    -- The binder tells us whether a parameter is explicit, regardless of
-    -- how the caller abbreviates its type.
-    let info ← getFunInfoNArgs fixed.getAppFn fixed.getAppNumArgs
-    if info.paramInfo.any (·.isExplicit) then
-      return { r with name := ← predicateObservationName fixed }
-    return r
+    unless fixed.isApp && !decl.head.isConstOf ``Eq do return r
+    return { r with name := ← predicateObservationName fixed }
   return { data with relations }
 
 /-- Observe proof-backed membership over a fixed set of represented atoms.
