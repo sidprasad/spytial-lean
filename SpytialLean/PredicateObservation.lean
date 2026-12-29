@@ -40,14 +40,13 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
 private meta def distinguishApplications (data : JsonDataInstance)
     (meanings : RelationMeanings) : MetaM JsonDataInstance := do
   if meanings.size < 2 then return data
-  let application := fun (p : Expr) => if let some (_, lhs, _) := p.eq? then lhs else p
   let applications := meanings.toArray
   let relations ← data.relations.mapM fun r => do
-    let some p := meanings[r.id]? | return r
-    let app := application p
-    let fixed := app.getBoundedAppFn app.looseBVarRange
-    if !fixed.isApp || fixed.hasLooseBVars || !applications.any (fun (id, other) =>
-        id != r.id && (application other).getAppFn.equal app.getAppFn) then return r
+    let some decl := meanings[r.id]? | return r
+    unless applications.any (fun (id, other) => id != r.id && other.head.equal decl.head) do
+      return r
+    let fixed := mkAppN decl.head ((decl.arguments.takeWhile (·.isSome)).filterMap id)
+    unless fixed.isApp do return r
     -- The binder tells us whether a parameter is explicit, regardless of
     -- how the caller abbreviates its type.
     let info ← getFunInfoNArgs fixed.getAppFn fixed.getAppNumArgs
@@ -74,14 +73,14 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let columns ← kind.domains.mapM (predicateColumn ctx prepared)
       let types ← kind.domains.mapM sigOfType
       let name ← predicateObservationName predicate
-      let headId ← headRelationId predicate.getAppFn types
-      let claim := mkAppN predicate ((Array.range columns.size).map mkBVar)
-      let (id, meanings) := relationIdFor evidence.meanings headId claim
+      let args := predicate.getAppArgs.map some ++ Array.replicate columns.size none
+      let (id, meanings) ← relationIdFor evidence.meanings types
+        ⟨predicate.getAppFn, args, .prop⟩
       evidence := { evidence with meanings }
       let existing := data.relations.findIdx? (·.id == id)
-      -- Ask about this predicate even if the input already contains a row with
-      -- these IDs. A tuple is never evidence for itself.
-      let relation : JsonRelation := { id, name, types, tuples := #[] }
+      let relation : JsonRelation := match existing with
+        | some i => { data.relations[i]! with name }
+        | none => { id, name, types, tuples := #[] }
       let points := columns.foldl (fun n column => n * column.size) 1
       if points > 4096 then
         throwError "observing {name} would query {points} tuples; the limit is 4096"

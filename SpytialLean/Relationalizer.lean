@@ -39,9 +39,15 @@ public meta inductive IdentityRoute where
     Symbolic variables and custom roots are tracked separately in selector terms. -/
 public meta abbrev Provenance := Std.HashMap String Expr
 
-/-- Each named relation has one Lean proposition, with a loose variable for each
-    column in order. Parameters which do not occupy columns remain fixed. -/
-public meta abbrev RelationMeanings := Std.HashMap String Expr
+/-- The Lean operation behind a relation. A fixed argument stays in its original
+    position. Each gap consumes one input column, from left to right. -/
+public meta structure RelationDecl where
+  head : Expr
+  arguments : Array (Option Expr)
+  kind : CodomainKind
+  deriving BEq
+
+public meta abbrev RelationMeanings := Std.HashMap String RelationDecl
 
 /-- A field can be tabulated for one owner and an ordinary value for another.
     Record the arity and kind only when the walk actually writes a table. -/
@@ -896,47 +902,58 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
   if args.isEmpty then return none
   return some (name, args)
 
-/-- Identity of a named function/proposition, separate from its short selector name.
-Column signatures distinguish retained instantiations; local heads use their declaration indices
-rather than potentially shadowed user names or global fresh-name counters. JSON encoding avoids
-delimiter collisions. -/
-public meta def headRelationId (head : Expr) (types : Array String) : MetaM String := do
-  let identity ← match head with
-    | .const name _ => pure #["const", name.toString]
+/-- Identify a declaration together with its fixed inputs. Number local variables from
+    the start of Γ so that shadowing and fresh variable IDs cannot conflate parameters.
+    Only the declaration itself, never this string, is applied to the columns. -/
+@[expose] public meta def RelationDecl.id? (decl : RelationDecl) (env : Environment)
+    (Γ : LocalContext) (types : Array String) : Option String := do
+  let key (e : Expr) := toString (if e.hasFVar then e.abstract Γ.getFVars.reverse else e)
+  let (head, ty) ← match decl.head with
+    | .const name _ => pure (#["const", name.toString], (← env.find? name).type)
     | .fvar id => do
-        let declaration ← id.getDecl
-        pure #["fvar", toString declaration.index, declaration.userName.toString]
-    | _ => pure #["expr", toString head]
-  return "lean:head:" ++ (toJson (identity ++ types)).compress
+        let d ← Γ.find? id
+        pure (#["fvar", toString d.index, d.userName.toString], d.type)
+    | e => pure (#["expr", key e], ← (Kernel.check env Γ e).toOption)
+  let base := "lean:head:" ++ (toJson (head ++ types)).compress
+  let mut ty := ty
+  let mut fixed := #[]
+  for arg in decl.arguments, i in [:decl.arguments.size] do
+    if let some x := arg then
+      if x.hasFVar || !ty.isForall || ty.binderInfo.isExplicit then
+        fixed := fixed.push (i, key x)
+    if ty.isForall then ty := ty.bindingBody!
+  return if fixed.isEmpty then base else base ++ "@" ++ (toJson fixed).compress
 
-/-- The same head and column types can describe different predicates. Compare
-    their applications, including the parameters the data columns leave out. -/
-public meta def relationIdFor (meanings : RelationMeanings) (base : String)
-    (claim : Expr) : String × RelationMeanings := Id.run do
+/-- The unparameterized identity of a head, before fixing any arguments. -/
+public meta def headRelationId (head : Expr) (types : Array String) : MetaM String := do
+  let some id := (RelationDecl.mk head #[] .prop).id? (← getEnv) (← getLCtx) types
+    | throwError "spytial: could not identify the operation {head}"
+  return id
+
+/-- Preserve different instantiations even when they have the same selector, inputs
+    and column types. Compare the full Lean declarations, including implicit arguments. -/
+public meta def relationIdFor (meanings : RelationMeanings) (types : Array String)
+    (decl : RelationDecl) : MetaM (String × RelationMeanings) := do
+  let some base := decl.id? (← getEnv) (← getLCtx) types
+    | throwError "spytial: could not identify the operation {decl.head}"
   let mut id := base
   for i in [:meanings.size] do
     let some old := meanings[id]? | break
-    if old.equal claim then return (id, meanings)
+    if old == decl then return (id, meanings)
     id := s!"{base}:{i + 1}"
-  return (id, meanings.insert id claim)
+  return (id, meanings.insert id decl)
 
 /-- For a unary observation only the observed argument varies. All other
     arguments are fixed, including data in a partial application. -/
 public meta def applicationRelationId (app : Expr) (types : Array String)
     (isFunction : Bool) (observed? : Option Nat := none) : StateT WalkState MetaM String := do
-  let base ← headRelationId app.getAppFn types
   let columns ← match observed? with
     | some i => pure #[i]
     | none => dataArgumentIndexesOf app
-  let mut args := app.getAppArgs
-  for i in [:columns.size] do
-    args := args.set! columns[i]! (mkBVar i)
-  let claim := mkAppN app.getAppFn args
-  let claim ← if isFunction then do
-      let type ← inferType app
-      pure (mkApp3 (mkConst ``Eq [← getLevel type]) type claim (mkBVar columns.size))
-    else pure claim
-  let (id, meanings) := relationIdFor (← get).meanings base claim
+  let mut args := app.getAppArgs.map some
+  for i in columns do args := args.set! i none
+  let decl : RelationDecl := ⟨app.getAppFn, args, if isFunction then .data else .prop⟩
+  let (id, meanings) ← liftM <| relationIdFor (← get).meanings types decl
   modify fun s => { s with meanings }
   return id
 
@@ -2032,6 +2049,7 @@ public meta def relationalizeRootedWithEvidence (e : Expr) (cfg : WalkConfig := 
       terms := state.selectorTerms
       meanings := state.meanings
       tables := state.tables
+      usesCustom := !state.customSeen.isEmpty
       proofs := observationAwareConfig.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Walk an expression and produce a complete data instance, keeping the

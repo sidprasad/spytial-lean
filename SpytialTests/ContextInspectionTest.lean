@@ -727,14 +727,16 @@ private inductive Path (p : Nat → Nat) : Nat → Nat → Prop where
       if has relQ "a" "c" || has relP "c" "a" then throwError "mixed predicate captures"
       for proof in result.evidence.proofs do checkWithKernel proof
 
+private meta def rejectDatum (v : ContextView) (x : Expr) (change : String) : MetaM Unit := do
+  if (← observing? (v.check (← getEnv) v.context.scope x)).isSome then
+    throwError "accepted {change}"
+
 -- Keep the proofs and interpretation fixed. Change only the reported tuple.
 private meta def rejectRow (v : ContextView) (x : Expr) (name : String) (row : JsonTuple) :
     MetaM Unit := do
   let relations := v.data.relations.map fun r =>
     if r.name == name then { r with tuples := #[row] } else r
-  let changed := { v with data := { v.data with relations } }
-  if (← observing? (changed.check (← getEnv) x)).isSome then
-    throwError "accepted a false tuple in {name}"
+  rejectDatum { v with data := { v.data with relations } } x s!"a false tuple in {name}"
 
 -- A relation parameter is fixed even when its type is abbreviated.
 private abbrev Rel := Nat → Nat → Prop
@@ -751,7 +753,26 @@ private inductive Reach (r : Rel) : Nat → Nat → Prop where
   withLocalDeclD `y nat fun y => do
     let pr := mkApp (mkConst ``Reach) r
     let ps := mkApp (mkConst ``Reach) s
-    withLocalDeclD `hs (mkApp2 ps x y) fun _ => do
+    withLocalDeclD `hs (mkApp2 ps x y) fun hs => do
+      -- Both propositions are true. The proof about s still cannot justify changing
+      -- what the relation for r means, even across separate inspections.
+      withLocalDeclD `hr (mkApp2 pr x y) fun hr => do
+        let (_, some vr) ← inspectInContext x {} { excludedHypotheses := #[hs.fvarId!] } | failure
+        let (_, some vs) ← inspectInContext x {} { excludedHypotheses := #[hr.fvarId!] } | failure
+        let #[rr] := vr.data.relations | failure
+        let #[rs] := vs.data.relations | failure
+        let #[row] := rr.tuples | failure
+        let some args := vr.interpretation.columns? vr.rooted row | failure
+        let some p := vr.interpretation.relationship? (← getEnv) vr.context.scope rr row args
+          | failure
+        unless p.equal (mkApp2 pr x y) do throwError "wrong reading of Reach r"
+        let some sDecl := vs.evidence.meanings[rs.id]? | failure
+        let evidence := { vs.evidence with meanings := vs.evidence.meanings.insert rr.id sDecl }
+        rejectDatum { vr with evidence } x "a different relation parameter"
+        let inspection := { vr.inspection with root := row.atoms[1]! }
+        rejectDatum { vr with inspection } x "the wrong root"
+        let atoms := vr.data.atoms.push { id := "extra", type := "Nat", label := "extra" }
+        rejectDatum { vr with data := { vr.data with atoms } } x "an atom without a term"
       withLocalDeclD `hr (mkApp2 pr y x) fun _ => do
         let (_, some v) ← inspectInContext x | throwError "missing view"
         for p in [pr, ps] do

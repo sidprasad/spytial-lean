@@ -188,8 +188,7 @@ def inspect (env : Environment) (Γ : LocalContext) (t : Expr) (cfg : Inspection
   let valid := fun p : Expr =>
     !p.hasSorry && (Kernel.check env Γ p).toOption.any (isProposition env Γ)
   if Kernel.isDefEqGuarded env Γ t i.root && i.proofs.all valid then
-    -- Relationalization must interpret its output in the very scope checked here.
-    return { i with scope := Γ }
+    return i
   else throw (.error .missing "spytial: the inspection does not check in the original context")
 
 /-- Inspect a term in Lean's current environment and local context. -/
