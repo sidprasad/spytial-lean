@@ -102,8 +102,9 @@ theorem relationalize_relevant {subject : Expr} {i : InspectionContext}
     states a consequence of Γ. -/
 structure Sound (env : Environment) (Γ : LocalContext) (e : Expr)
     (I : RootedJsonDataInstance) (ι : Interpretation) : Prop where
-  atoms : ∀ a ∈ I.data.atoms, ∃ t, ι.term a.id = some t ∧ t.hasSorry = false ∧
-    (∃ α, Kernel.check env Γ t = .ok α) ∧
+  atoms : ∀ a ∈ I.data.atoms, ∃ t, ι.atom? I a.id = some t ∧
+    t.hasSorry = false ∧ a.namesLocal Γ t ∧
+    (∃ α, Kernel.check env Γ t = .ok α ∧ a.matchesType env Γ α) ∧
     (t.isLit → (I.literal? a).isSome) ∧
     ∀ v, I.literal? a = some v → Kernel.isDefEqGuarded env Γ t v
   root : ∃ t α u, ι.atom? I I.root = some t ∧
@@ -134,9 +135,9 @@ private theorem checked_sound {env : Environment} {Γ : LocalContext} {e : Expr}
     have valid := Array.all_eq_true_iff_forall_mem.mp atoms a ha
     simp only [Option.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
       Option.all_eq_true] at valid
-    obtain ⟨t, ht, ⟨⟨⟨hp, typed⟩, literal⟩, agrees⟩⟩ := valid
-    refine ⟨t, ht, hp, ?_, ?_, agrees⟩
-    · simpa only [Option.isSome_iff_exists, toOption_ok] using typed
+    obtain ⟨t, ht, ⟨⟨⟨⟨hp, named⟩, typed⟩, literal⟩, agrees⟩⟩ := valid
+    refine ⟨t, ht, hp, named, ?_, ?_, agrees⟩
+    · simpa only [toOption_ok] using typed
     · intro h
       exact literal.resolve_left (by simp [h])
   · obtain ⟨P, h, proof⟩ := claim (d.interpretation.atom? d.rooted
@@ -144,6 +145,7 @@ private theorem checked_sound {env : Environment} {Γ : LocalContext} {e : Expr}
     obtain ⟨t, ht, eq⟩ := Option.bind_eq_some_iff.mp h
     unfold Interpretation.equation? at eq
     obtain ⟨α, _, h⟩ := Option.bind_eq_some_iff.mp eq
+    obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.mp h
     obtain ⟨sort, hs, h⟩ := Option.bind_eq_some_iff.mp h
     cases sort <;> try contradiction
     case sort u =>

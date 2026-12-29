@@ -141,7 +141,7 @@ private meta def atomForRefinedLocal? (fvarId : FVarId)
     Atom ids, relations, and provenance are unchanged. -/
 private meta def labelRefinedLocals (selected : Expr) (rootId : String)
     (refinements : Std.HashMap FVarId Expr) (state : WalkState) : MetaM WalkState := do
-  let mut labels : Std.HashMap String String := {}
+  let mut labels : Std.HashMap String (String × Expr) := {}
   let mut generatedRenames : Std.HashMap String String := {}
   for declaration in ← getLCtx do
     if declaration.isImplementationDetail || !refinements.contains declaration.fvarId then
@@ -155,16 +155,22 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
         -- Only placeholder tokens stand for other atoms in generated expressions.
         if state.generatedLabels.contains atom.label then
           generatedRenames := generatedRenames.insert atom.label (toString userName)
-      labels := labels.insert atomId (toString userName)
+      labels := labels.insert atomId (toString userName, declaration.toExpr)
   if let .fvar fvarId := selected then
     let declaration ← fvarId.getDecl
     if !declaration.isImplementationDetail && !(← isPrimitiveLabelType declaration.type) then
       let userName := declaration.userName
       if !userName.isAnonymous && !userName.hasMacroScopes then
-        labels := labels.insert rootId (toString userName)
-  return { state with atoms := state.atoms.map fun atom =>
+        labels := labels.insert rootId (toString userName, selected)
+  -- For a bare local, interpret the atom by the variable we actually name.
+  -- All uses of the atom will have to check with this choice of representative.
+  let locals := labels.toArray.filterMap fun (id, _, term) => do
+    guard ((← state.selectorTermIndex[id]?)[0]?.any (·.isFVar))
+    return (term, id)
+  let selectorTerms := locals ++ state.selectorTerms.filter (!locals.contains ·)
+  return { state with selectorTerms, atoms := state.atoms.map fun atom =>
     match labels[atom.id]? with
-    | some label => { atom with label }
+    | some (label, _) => { atom with label }
     | none =>
       if !state.generatedAtoms.contains atom.id then atom else
         let label := generatedRenames.toArray.foldl
@@ -757,6 +763,19 @@ structure Interpretation where
   | "String" => (reify (α := String) d).toOption.map mkStrLit
   | _ => none
 
+/-- A named type contributes its short name to the datum. We can see the
+    original name or its unfolding. A type variable or arrow has no such name. -/
+@[expose] def JsonAtom.matchesType (a : JsonAtom) (env : Environment) (Γ : LocalContext)
+    (α : Expr) : Bool :=
+  let name := fun t : Expr => t.getAppFn.constName?.map shortName
+  name α == some a.type ||
+    (Kernel.whnf env Γ α).toOption.any fun t => (name t).all (· == a.type)
+
+/-- A bare variable must carry its actual local name. -/
+@[expose] def JsonAtom.namesLocal (a : JsonAtom) (Γ : LocalContext) : Expr → Bool
+  | .fvar id => (Γ.find? id).any fun d => a.label == hypLabel d.userName
+  | _ => true
+
 @[expose] def ContextView.interpretation (v : ContextView) : Interpretation where
   term id := v.prov[id]? <|> (v.evidence.terms.find? (·.2 == id)).map Prod.fst
   relations := v.evidence.meanings
@@ -764,14 +783,15 @@ structure Interpretation where
 
 @[expose] def Interpretation.atom? (ι : Interpretation) (I : RootedJsonDataInstance) (id : String)
     (type? : Option String := none) : Option Expr := do
-  let atom ← I.data.atoms.find? (·.id == id)
+  let atom ← (I.data.atom id).toOption
   guard (type?.all (· == atom.type))
   ι.term id
 
 @[expose] def Interpretation.equation? (env : Environment) (Γ : LocalContext)
     (x y : Expr) : Option Expr := do
   let α ← (Kernel.check env Γ x).toOption
-  let .sort u ← (Kernel.check env Γ α).toOption | none
+  let sort ← (Kernel.check env Γ α).toOption
+  let .sort u ← (Kernel.whnf env Γ sort).toOption | none
   return mkApp3 (mkConst ``Eq [u]) α x y
 
 /-- Resolve the actual tuple in order. A missing endpoint invalidates the whole tuple. -/
@@ -801,7 +821,7 @@ structure Interpretation where
 @[expose] def Interpretation.relationship? (ι : Interpretation) (env : Environment)
     (Γ : LocalContext) (r : JsonRelation) (row : JsonTuple) (args : Array Expr) : Option Expr := do
   if let some decl := ι.relations[r.id]? then
-    guard (row.types == r.types && r.id == (← decl.id? env Γ r.types))
+    guard (r.name == decl.name && row.types == r.types && r.id == (← decl.id? env Γ r.types))
     return ← decl.apply? env Γ args
   let owner ← args[0]?
   let ownerId ← row.atoms[0]?
@@ -872,7 +892,7 @@ private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
     proofs := proofs.insert ⟨← inferType p⟩ p
   let mut prepared := none
   for claim in claims do
-    let some q := claim | throwError "spytial: could not interpret a tuple in the datum"
+    let some q := claim | throwError "spytial: could not interpret the root or a tuple in the datum"
     if proofs.contains ⟨q⟩ then continue
     if let some (_, x, y) := q.eq? then
       if ← isDefEq x y then
@@ -900,9 +920,10 @@ def ContextView.check (v : ContextView) (env : Environment) (Γ : LocalContext)
     let proof := Γ.mkLambda xs p (generalizeNondepLet := true)
     !proof.hasSorry && (Kernel.check env {} proof).toOption.any
       (Kernel.isDefEqGuarded env {} statement) && isProposition env {} statement
-  let denotes := fun (a : JsonAtom) => v.interpretation.term a.id |>.any fun t =>
+  let denotes := fun (a : JsonAtom) => (v.interpretation.atom? v.rooted a.id).any fun t =>
     let literal := v.rooted.literal? a
-    !t.hasSorry && (Kernel.check env Γ t).toOption.isSome &&
+    !t.hasSorry && a.namesLocal Γ t &&
+      (Kernel.check env Γ t).toOption.any (a.matchesType env Γ) &&
       (!t.isLit || literal.isSome) && literal.all (Kernel.isDefEqGuarded env Γ t)
   if v.data.atoms.all denotes && claims.all (·.any valid) then return ()
   else throw (.error .missing "spytial: the reported datum does not check")

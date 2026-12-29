@@ -45,17 +45,22 @@ private meta def proveObservedTuple? (claim : Expr) (facts : PredicateEvidence)
 
 /-- Keep short names until two applications of one head need distinguishing. -/
 private meta def distinguishApplications (data : JsonDataInstance)
-    (meanings : RelationMeanings) : MetaM JsonDataInstance := do
-  if meanings.size < 2 then return data
+    (evidence : SelectorEvidence) : MetaM (JsonDataInstance × SelectorEvidence) := do
+  let mut meanings := evidence.meanings
+  if meanings.size < 2 then return (data, evidence)
   let applications := meanings.toArray
-  let relations ← data.relations.mapM fun r => do
-    let some decl := meanings[r.id]? | return r
-    unless applications.any (fun (id, other) => id != r.id && other.head.equal decl.head) do
-      return r
+  for (key, decl) in applications do
+    unless applications.any (fun (k, other) => k != key && other.head.equal decl.head) do
+      continue
     let fixed := mkAppN decl.head ((decl.arguments.takeWhile (·.isSome)).filterMap id)
-    unless fixed.isApp && !decl.head.isConstOf ``Eq do return r
-    return { r with name := ← predicateObservationName fixed }
-  return { data with relations }
+    unless fixed.isApp && !decl.head.isConstOf ``Eq do continue
+    let name ← predicateObservationName fixed
+    meanings := meanings.insert key { decl with name }
+  let relations := data.relations.map fun r =>
+    match meanings[r.id]? with
+    | some decl => { r with name := decl.name }
+    | none => r
+  return ({ data with relations }, { evidence with meanings })
 
 /-- Observe proof-backed membership over a fixed set of represented atoms.
 Missing proofs leave tuples absent. Constructor search uses the retained
@@ -63,7 +68,7 @@ evidence, so an omitted local hypothesis cannot leak back into the picture. -/
 public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
     MetaM (JsonDataInstance × SelectorEvidence) := do
   if predicates.isEmpty then
-    return (← distinguishApplications ctx.di ctx.evidence.meanings, ctx.evidence)
+    return ← distinguishApplications ctx.di ctx.evidence
   withoutModifyingState <| withNewMCtxDepth do
     let prepared ← preparePredicateEvidence ctx.evidence
     let mut data := ctx.di
@@ -77,7 +82,7 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       let name ← predicateObservationName predicate
       let args := predicate.getAppArgs.map some ++ Array.replicate columns.size none
       let (id, meanings) ← relationIdFor evidence.meanings types
-        ⟨predicate.getAppFn, args, .prop⟩
+        ⟨predicate.getAppFn, args, .prop, name⟩
       evidence := { evidence with meanings }
       let existing := data.relations.findIdx? (·.id == id)
       let relation : JsonRelation := match existing with
@@ -103,6 +108,6 @@ public meta def observePredicates (ctx : LeanSelCtx) (predicates : Array Expr) :
       data := { data with relations := match existing with
         | some index => data.relations.set! index observed
         | none => data.relations.push observed }
-    return (← distinguishApplications data evidence.meanings, evidence)
+    distinguishApplications data evidence
 
 end SpytialLean

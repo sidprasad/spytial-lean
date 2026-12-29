@@ -738,6 +738,23 @@ private meta def rejectRow (v : ContextView) (x : Expr) (name : String) (row : J
     if r.name == name then { r with tuples := #[row] } else r
   rejectDatum { v with data := { v.data with relations } } x s!"a false tuple in {name}"
 
+private def U := Type
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `A (mkConst ``U) fun a => do
+  withLocalDeclD `x a fun x => do
+  withLetDecl `y a x fun y => do
+    let (_, some d) ← inspectInContext y | failure
+    let #[atom] := d.data.atoms | failure
+    unless atom.label == "y" do throwError "lost the inspected alias"
+    let atoms := #[{ atom with label := "x" }]
+    rejectDatum { d with data := { d.data with atoms } } y "a different local name"
+  withLocalDeclD `x (mkConst ``Nat) fun x => do
+    let (_, some d) ← inspectInContext x | failure
+    let #[atom] := d.data.atoms | failure
+    let atoms := #[{ atom with type := "Bool" }]
+    rejectDatum { d with data := { d.data with atoms } } x "a false type on an isolated atom"
+
 -- A name for a sum must never rewrite text inside a literal.
 #eval show Lean.Elab.TermElabM Unit from do
   let nat := mkConst ``Nat
@@ -803,6 +820,8 @@ private inductive Reach (r : Rel) : Nat → Nat → Prop where
         let some sDecl := vs.evidence.meanings[rs.id]? | failure
         let evidence := { vs.evidence with meanings := vs.evidence.meanings.insert rr.id sDecl }
         rejectDatum { vr with evidence } x "a different relation parameter"
+        let relations := #[{ rr with name := "Other" }]
+        rejectDatum { vr with data := { vr.data with relations } } x "a different selector"
         let inspection := { vr.inspection with root := row.atoms[1]! }
         rejectDatum { vr with inspection } x "the wrong root"
         let atoms := vr.data.atoms.push { id := "extra", type := "Nat", label := "extra" }
