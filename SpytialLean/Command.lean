@@ -24,6 +24,36 @@ open Lean Elab Command Term Meta Widget
 
 public section
 
+/-! ## Optional per-inspection measurements for `render/perf.mjs` -/
+
+public meta register_option spytial.perf.output : String := {
+  defValue := ""
+  descr := "append inspection timings and widget payloads to this JSON Lines file"
+}
+
+private meta initialize perfLock : Std.Mutex Unit ← Std.Mutex.new ()
+
+-- Keep reporting out of the timing and the message log (including #guard_msgs).
+-- Each completed attempt counts, even if a later tactic backtracks over it.
+private meta def measureInspection {α : Type} (kind : String) (site : Syntax)
+    (props? : α → Option Json) (act : TermElabM α) : TermElabM α := do
+  let path := spytial.perf.output.get (← getOptions)
+  if path.isEmpty then return ← act
+  let start ← IO.monoNanosNow
+  let (result, beats) ← withHeartbeats act
+  let elapsed := (← IO.monoNanosNow) - start
+  let some props := props? result | return result
+  let fileMap ← getFileMap
+  let pos := site.getPos?.map fileMap.toPosition
+  let row := Json.mkObj [
+    ("kind", toJson kind), ("line", toJson (pos.map (·.line))),
+    ("column", toJson (pos.map (·.column + 1))), ("ns", toJson elapsed),
+    ("rawHeartbeats", toJson beats), ("props", props)]
+  let line := row.compress
+  perfLock.atomically do
+    IO.FS.withFile path .append fun file => file.putStrLn line
+  return result
+
 private meta def scopeForType (ty : Expr) : MetaM SelScope := do
   match ← typeHead? ty with
   | some n =>
@@ -217,7 +247,7 @@ syntax (name := spytialCmd) "#spytial " term (" observing " "[" term,* "]")?
 
 @[command_elab spytialCmd]
 meta def elabSpytialCmd : CommandElab := fun stx => do
-  let props ← liftTermElabM do
+  let props ← liftTermElabM <| measureInspection "command" stx some do
     spytialPayloadProps stx[1] (optionalOps stx[3]) {} (optionalTerms stx[2])
   liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
 
@@ -343,10 +373,11 @@ syntax (name := spytialProofCmd) "#spytial.proof " term (" with " "[" spytial_op
 @[command_elab spytialProofCmd]
 meta def elabSpytialProofCmd : CommandElab := fun
   | stx@`(#spytial.proof $t:term) => do
-    let props ← liftTermElabM <| spytialPayloadProps t none { filterProofs := false }
+    let props ← liftTermElabM <| measureInspection "proof" stx some do
+      spytialPayloadProps t none { filterProofs := false }
     liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
   | stx@`(#spytial.proof $t:term with [$ops,*]) => do
-    let props ← liftTermElabM <|
+    let props ← liftTermElabM <| measureInspection "proof" stx some do
       spytialPayloadProps t (some ops.getElems) { filterProofs := false }
     liftCoreM <| savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
   | stx => throwError "Unexpected syntax {stx}."
@@ -552,7 +583,8 @@ open Tactic in
 meta def elabSpytialTactic : Tactic := fun stx => withMainContext do
   let stx := stx[0]
   let goal ← getMainGoal
-  let some props ← inspectionPointProps (← elabTermInstantiated stx[1]) stx | return
+  let some props ← measureInspection "tactic" stx (·.map InspectionPayload.props) (do
+    inspectionPointProps (← elabTermInstantiated stx[1]) stx) | return
   saveInspectionPoint stx props goal.name.toString (← goal.getTag)
 
 /-- Inspect an expression in the surrounding local context and return the expression itself.
@@ -565,7 +597,7 @@ macro (name := spytialTerm) site:spytialSite : term => do
 private meta def inspectTermValue (stx : Syntax) (value : Expr) : TermElabM Unit := withRef stx do
   -- Inspection may do proof search and synthesize instances. Keep its assignments out of
   -- the enclosing function, whose remaining constraints Lean may still be solving.
-  let props? ← try
+  let props? ← measureInspection "term" stx (·.map InspectionPayload.props) <| try
     withoutModifyingStateWithInfoAndMessages <| withoutErrToSorry do
       inspectionPointProps value stx
   catch ex =>
@@ -646,7 +678,7 @@ open Tactic in
 @[tactic spytialProofTactic]
 meta def elabSpytialProofTactic : Tactic := fun stx => do
   -- a quotation pattern would lex `spytial.proof` as one dotted ident and never match
-  let props ← withMainContext do
+  let props ← withMainContext <| measureInspection "proof-tactic" stx some do
     spytialPayloadProps stx[1] (optionalOps stx[2]) { filterProofs := false }
   savePanelWidgetInfo SpytialWidget.javascriptHash (return props) stx
 

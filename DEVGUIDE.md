@@ -146,6 +146,13 @@ widget payloads served by Lean, including proof edits and tactic backtracking.
 Build `renderHarnessJs` and run the same script without the flag to exercise
 the interactions in Playwright Chromium as well.
 
+### Performance reports
+
+Run `node render/perf.mjs Demos/UnionFind.lean` for a per-inspection table or
+`node render/perf.mjs Demos --runs 3 --format json > perf.json` for a suite report.
+See [Performance reports](docs/performance.md) for CSV export, browser timings and
+the definition of each measurement.
+
 ### Demos
 
 Elaborate every demo — each `#spytial` site typechecks and its spec elaborates —
