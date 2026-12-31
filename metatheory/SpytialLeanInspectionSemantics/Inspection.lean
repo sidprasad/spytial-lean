@@ -1,6 +1,7 @@
 module
 
 public meta import SpytialLean.InContext
+public meta import SpytialLeanInspectionSemantics.Relevance
 -- Unfold the implementation and MetaM's bind in the proofs below.
 import all SpytialLean.Context
 import all SpytialLean.InContext
@@ -79,10 +80,8 @@ theorem relationalize_relevant {subject : Expr} {i : InspectionContext}
       MonadAttach.CanReturn (contextView subject (i.withFacts used) cfg obs preds) d := by
   unfold relationalizeValue at success
   obtain ⟨t, ht, hd⟩ := returns_bind success
-  refine ⟨t, (relevantFacts t).unattach, ht, ?_, ?_, hd⟩
-  · intro f mem
-    obtain ⟨h, _⟩ := Array.mem_unattach.mp mem
-    exact h
+  refine ⟨t, relevantFacts t, ht, ?_, ?_, hd⟩
+  · exact fun _ mem => mem_relevantFacts.mp mem
   · unfold contextView at hd
     obtain ⟨⟨_, _, _, _, _⟩, _, hd⟩ := returns_bind hd
     obtain ⟨⟨_, _⟩, _, hd⟩ := returns_bind hd

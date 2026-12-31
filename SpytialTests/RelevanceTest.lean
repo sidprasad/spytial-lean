@@ -1,0 +1,132 @@
+module
+
+public import SpytialLean.Identity
+meta import SpytialLean.InContext
+
+open SpytialLean Lean Meta
+
+/-! # Relevance in a fixed proof context
+
+Vary the order of the available proofs, keeping the local declarations fixed.
+Check both the selected evidence and the checked datum it produces.
+-/
+
+namespace RelevanceTest
+
+private inductive T where
+  | endPoint
+  | wrap (field : T)
+
+private meta def t : Expr := mkConst ``T
+private meta def wrap (a : Expr) : Expr := mkApp (mkConst ``T.wrap) a
+
+private meta def rows (v : ContextView) (name : String) : Array (Array String) :=
+  ((v.data.relations.filter (·.name == name)).flatMap (·.tuples)).map (·.atoms)
+
+/-- All six permutations of three facts. -/
+private meta def orders (a b c : Expr) : Array (Array Expr) :=
+  #[#[a, b, c], #[a, c, b], #[b, a, c], #[b, c, a], #[c, a, b], #[c, b, a]]
+
+private meta def checkSelection (x : Expr) (facts keep : Array Expr) : MetaM ContextView := do
+  let i : InspectionContext := {
+    root := x, proofs := facts, scope := ← getLCtx, localInstances := ← getLocalInstances }
+  let (_, some view) ← inspectPreparedContext x i {} {} #[] #[] | throwError "no datum"
+  let expected := facts.filter fun h => keep.any (·.equal h)
+  unless view.context.proofs == expected do
+    throwError "Expected {expected}, selected {view.context.proofs} from {facts}"
+  return view
+
+-- Knowing a field does not give access to every object with that field.
+-- A function result can supply the missing object. The predicate then applies,
+-- even if it was examined first. The new field can itself lead to more facts.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+  withLocalDeclD `S (← mkArrow t (mkSort .zero)) fun S => do
+  withLocalDeclD `p (mkApp2 R x (wrap a)) fun p => do
+  withLocalDeclD `q (mkApp S a) fun q => do
+    let _ ← checkSelection x #[p, q] #[]
+    let _ ← checkSelection a #[p, q] #[q]
+    for equality in [← mkEq (mkApp f x) (wrap a), ← mkEq (wrap a) (mkApp f x)] do
+      withLocalDeclD `h equality fun h => do
+        for facts in orders h p q do
+          let v ← checkSelection x facts facts
+          unless rows v "R" == rows v "f" && (rows v "R").size == 1 &&
+              (rows v "S").size == 1 do
+            throwError "the predicate and the function must share their endpoints"
+        let _ ← checkSelection (wrap a) #[h, q] #[q]
+        pure ()
+
+-- A single object can have several descriptions. The connection to the
+-- inspected object can go through an alias. Use the same atom for both ends.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+  withLocalDeclD `p (mkApp2 R x (wrap a)) fun p => do
+  withLocalDeclD `alias (← mkEq y x) fun alias => do
+  withLocalDeclD `shape (← mkEq (wrap a) y) fun shape => do
+    for facts in orders alias shape p do
+      let v ← checkSelection x facts facts
+      unless rows v "R" == #[#[v.inspection.root, v.inspection.root]] &&
+          v.data.atoms.size == 2 && (rows v "=").isEmpty do
+        throwError "the alias and its description must refer to the root"
+
+-- A computation can use a fact without making that fact relevant. A proof
+-- about the input must not reintroduce it when inspecting the result.
+private def peel : T → T
+  | .wrap a => a
+  | .endPoint => .endPoint
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `shape (← mkEq x (wrap (wrap a))) fun shape => do
+  withLocalDeclD `before (mkApp P x) fun before => do
+    let call := mkApp (mkConst ``peel) x
+    withLocalDeclD `after (mkApp P call) fun after => do
+      for root in [← whnf call, wrap a] do
+        let v ← checkSelection root #[before, after, shape] #[after]
+        unless rows v "P" == #[#[v.inspection.root]] && v.data.atoms.size == 2 do
+          throwError "the original input was drawn alongside the result"
+
+-- No fact can supply its own prerequisites. Every constructed input matters,
+-- including a nonrecursive structure.
+private structure Box where
+  item : Nat
+
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  let box := mkConst ``Box
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+  withLocalDeclD `R (← mkArrow box (← mkArrow box (mkSort .zero))) fun R => do
+    let a := mkApp (mkConst ``Box.mk) x
+    let b := mkApp (mkConst ``Box.mk) y
+    withLocalDeclD `p (mkApp2 R a b) fun p => do
+      let _ ← checkSelection a #[p] #[]
+      let _ ← checkSelection x #[p] #[]
+      let _ ← checkSelection (← mkAppM ``Prod.mk #[a, b]) #[p] #[p]
+      pure ()
+
+-- Refining a field to a literal keeps the field accessible. An unrelated
+-- variable with the same value does not become accessible.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+  withLocalDeclD `P (← mkArrow nat (mkSort .zero)) fun P => do
+  withLocalDeclD `hx (← mkEq x (mkRawNatLit 7)) fun hx => do
+  withLocalDeclD `hy (← mkEq y (mkRawNatLit 7)) fun hy => do
+  withLocalDeclD `px (mkApp P x) fun px => do
+  withLocalDeclD `py (mkApp P y) fun py => do
+    let pair ← mkAppM ``Prod.mk #[x, mkRawNatLit 0]
+    let v ← checkSelection pair #[py, px, hy, hx] #[px, hx]
+    unless rows v "P" == (rows v "fst").map (·.extract 1 2) && (rows v "P").size == 1 do
+      throwError "the predicate should name the first field"
+
+end RelevanceTest

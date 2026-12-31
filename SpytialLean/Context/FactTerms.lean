@@ -1,0 +1,113 @@
+module
+
+public meta import SpytialLean.Context.Refinements
+public meta import SpytialLean.Relevance
+
+/-!
+# Which way can an inspection follow a fact?
+
+Classify each proposition once, before computing relevance. The argument of a
+constructor is a field. A function's argument need not be a field of its result.
+The distinction matters even when both facts are written as equations.
+-/
+
+namespace SpytialLean
+
+open Lean Meta
+
+public meta section
+
+def negated? : Expr → Option Expr
+  | .app (.const ``Not _) p | .forallE _ p (.const ``False _) _ => some p
+  | _ => none
+
+/-- A constructed object is a whole in its own right. Scalars and enumeration
+labels carry no structure for an inspection to follow. -/
+private def constructed? (e : Expr) : MetaM Bool := do
+  let .const name _ := e.getAppFn | return false
+  let some (.ctorInfo ctor) := (← getEnv).find? name | return false
+  if ← isPrimitiveLabelType (← inferType e) then return false
+  if ctor.numFields > 0 then return true
+  let some shape ← TypeShape.ofInductive ctor.induct | return false
+  return shape.ctors.any fun c => !c.fields.isEmpty
+
+/-- Keep the name as well as the constructed value. An incidental closed scalar
+can never connect two facts, even if two different locals have that value. -/
+def insertDataTerm (cfg : WalkConfig) (root : Expr) (terms : Std.HashSet ExprStructEq)
+    (term : Expr) : MetaM (Std.HashSet ExprStructEq) := do
+  let mut terms := terms
+  if term.hasFVar || term.hasMVar || term.equal root then terms := terms.insert ⟨term⟩
+  if ← constructed? term then
+    terms := terms.insert ⟨term⟩
+    let value ← normalizeReferenceTerm (substituteKnown cfg.refinements 8 term)
+    terms := terms.insert ⟨value⟩
+  return terms
+
+private structure Occurrences where
+  terms : Std.HashSet ExprStructEq := {}
+  required : Std.HashSet ExprStructEq := {}
+
+/-- Follow the data in an expression. When a call takes a constructed value,
+require that whole. Stop there: computing the argument may have discarded parts
+of its source expression. For instance, the height of a rotated tree describes
+the result of the rotation, without granting access to the old parent. -/
+private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array Expr)
+    (inputs : Bool) : MetaM Occurrences := do
+  let rec visit (e : Expr) (input : Bool) : StateT Occurrences MetaM Unit := do
+    unless e.hasLooseBVars do
+      let ty ← inferType e
+      if ty.isSort then
+        unless ← isProp e do return
+      else
+        if (← isProofArg e) || (← isClass? ty).isSome then return
+        let terms ← insertDataTerm cfg root (← get).terms e
+        modify fun s => { s with terms }
+        if input && !(← isPrimitiveLabelType ty) then
+          let value ← whnf (substituteKnown cfg.refinements 8 e)
+          if ← constructed? value then
+            let whole := ExprStructEq.mk (← normalizeReferenceTerm value)
+            modify fun s => { terms := s.terms.insert whole, required := s.required.insert whole }
+            return
+      unless e.isAppOfArity ``Eq 3 do
+        if let some (_, arguments) ← graphSide? e then
+          for arg in arguments do visit arg true
+          return
+    match e with
+    | .forallE _ domain body _ => visit domain false; visit body false
+    | .mdata _ body | .proj _ _ body => visit body input
+    | _ => for arg in e.getAppArgs do visit arg false
+  return (← (args.forM (visit · inputs)).run {}).2
+
+/-- A structural equation can be entered from either whole, never just a field.
+A function equation can be entered through the call or its inputs. A predicate
+can be entered through any data argument. Negation preserves these connections.
+Unresolved alternatives do not grant access to their individual claims. -/
+def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p // p ∈ K}) :
+    MetaM (FactTerms K) := do
+  let p ← normalizeReferenceTerm (← displayedProposition proof.val)
+  let body := (negated? p).getD p
+  let args ← dataArgsOf body
+  if let some (id, value) ← refinementOf? p then
+    let fields ← occurrences cfg root args false
+    return { proof, subjects := #[⟨mkFVar id⟩, ⟨value⟩], participants := fields.terms }
+  if let some (_, lhs, rhs) := p.eq? then
+    let left := (← graphSide? lhs).isSome
+    let right := (← graphSide? rhs).isSome
+    if left != right then
+      let (call, result) := if left then (lhs, rhs) else (rhs, lhs)
+      let inputs ← occurrences cfg root #[call] false
+      let output ← occurrences cfg root #[result] false
+      return {
+        proof, subjects := inputs.terms.toArray,
+        required := (inputs.required ∪ output.required).toArray,
+        participants := inputs.terms ∪ output.terms }
+  if args.isEmpty then
+    let mentions ← occurrences cfg root #[p] false
+    return { proof, subjects := mentions.terms.toArray, participants := {} }
+  let data ← occurrences cfg root args body.eq?.isNone
+  return {
+    proof, subjects := data.terms.toArray, required := data.required.toArray,
+    participants := data.terms }
+
+end
+end SpytialLean
