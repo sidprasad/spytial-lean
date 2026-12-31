@@ -395,4 +395,253 @@ example (a b : T) : edge a b = (next a = b) := rfl
       unless pairs.size == expected.size && expected.all pairs.contains do
         throwError "Expected {expected} in {name}, got {pairs}"
 
+-- Inspect the endpoints as well as the selected proofs. A graph can contain
+-- all the right facts and still put a predicate on a second, unknown result.
+private meta def label (v : ContextView) (id : String) : String :=
+  ((v.data.atoms.find? (·.id == id)).map (·.label)).getD id
+
+private meta def resultOf (v : ContextView) (name source : String) : MetaM String := do
+  let #[#[_, result]] := (rows v name).filter (·[0]? == some source)
+    | throwError "expected one {name} result at {label v source}, got {rows v name}"
+  return result
+
+-- Both calls have known results. Reducing the second input must also supply
+-- the evidence needed to check P z.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `z t fun z => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  let fx := mkApp f x
+  withLocalDeclD `a (← mkEq fx y) fun a => do
+  withLocalDeclD `p (mkApp P (mkApp f fx)) fun p => do
+    for arg in [y, mkApp2 (mkConst ``first) y x] do
+      withLocalDeclD `b (← mkEq (mkApp f arg) z) fun b => do
+        for facts in [#[p, b, a], #[a, b, p]] do
+          for obs in [#[], #[fx]] do
+            let v ← checkSelection x facts facts obs
+            let mid ← resultOf v "f" v.inspection.root
+            let target ← resultOf v "f" mid
+            unless label v mid == "y" && label v target == "z" &&
+                rows v "P" == #[#[target]] do
+              throwError "expected x → y → z and P on z"
+
+-- Two equations for the same input identify their results. Neither their
+-- order nor the spelling of the input determines the predicate's endpoint.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  let fa := mkApp f a
+  withLocalDeclD `hx (← mkEq fa x) fun hx => do
+  withLocalDeclD `hy (← mkEq (mkApp f (mkApp2 (mkConst ``first) a b)) y) fun hy => do
+  withLocalDeclD `p (mkApp P fa) fun p => do
+    for facts in orders hx hy p do
+      let v ← checkSelection a facts facts
+      let target ← resultOf v "f" v.inspection.root
+      unless label v target == "y" && rows v "P" == #[#[target]] do
+        throwError "both equations should share the nearest local y"
+
+private def byIf (c : Bool) (a b : T) := if c then a else b
+private def byMatch (c : Bool) (a b : T) := match c with
+  | true => a
+  | false => b
+
+-- The arguments of a blocked call remain accessible. Once the guard is
+-- known, only the selected branch contributes to the result.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `c (mkConst ``Bool) fun c => do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+    for fn in [``byIf, ``byMatch] do
+      let call := mkApp3 (mkConst fn) c a b
+      withLocalDeclD `h (mkApp2 R x call) fun h => do
+        for root in [c, a, b] do
+          let v ← checkSelection root #[h] #[h]
+          let #[#[_, result]] := rows v "R" | throwError "missing blocked call"
+          let #[#[guard, yes, no, out]] := rows v fn.getString!
+            | throwError "missing source arguments of {fn}"
+          unless out == result && [guard, yes, no].contains v.inspection.root do
+            throwError "the blocked call lost its connection to the root"
+        for (value, keep, drop) in [(``true, a, b), (``false, b, a)] do
+          withLocalDeclD `hc (← mkEq c (mkConst value)) fun hc => do
+            let v ← checkSelection keep #[hc, h] #[h]
+            let #[#[_, target]] := rows v "R" | throwError "missing selected branch"
+            unless target == v.inspection.root do throwError "wrong branch"
+            discard <| checkSelection drop #[hc, h] #[]
+
+-- At the root and in a predicate, a Boolean coerced to a proposition by
+-- Lean's elaborator is still the guard. Its two spellings have one result.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `c (mkConst ``Bool) fun c => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+    let choice ← mkAppM ``ite #[← mkEq c (mkConst ``true), a, b]
+    let call ← mkAppM ``cond #[c, a, b]
+    let (_, some v) ← inspectInContext choice | throwError "missing Boolean choice"
+    let #[#[guard, _, _, out]] := rows v "cond" | throwError "missing guard at the root"
+    unless label v guard == "c" && out == v.inspection.root do
+      throwError "lost the guard at the root"
+    withLocalDeclD `h (← mkEq choice x) fun h => do
+    withLocalDeclD `p (mkApp P call) fun p => do
+      for facts in [#[h, p], #[p, h]] do
+        let view ← checkSelection c facts facts
+        let #[#[source, _, _, result]] := rows view "cond" | throwError "expected one choice"
+        unless source == view.inspection.root && rows view "P" == #[#[result]] &&
+            label view result == "x" do
+          throwError "the two spellings of a Boolean choice should agree"
+
+private def inc (n : Nat) := n + 1
+private def firstNat (a _ : Nat) := a
+
+-- Giving a name to a closed computation must preserve the concrete result.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  let n := mkRawNatLit 7
+  let call := mkApp (mkConst ``inc) n
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `R (← mkArrow nat (← mkArrow nat (mkSort .zero))) fun R => do
+  withLocalDeclD `h (mkApp2 R n call) fun h => do
+  withLocalDeclD `hx (← mkEq call x) fun hx => do
+    for facts in [#[h], #[h, hx], #[hx, h]] do
+      for obs in [#[], #[call]] do
+        let v ← checkSelection n facts facts obs
+        let target ← resultOf v "R" v.inspection.root
+        unless label v target == "8" do throwError "lost computed result 8"
+        if facts.contains hx || !obs.isEmpty then
+          unless (← resultOf v "inc" v.inspection.root) == target do
+            throwError "the equation and predicate should share 8"
+
+-- A number can be a field or a projection, just like any other value.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `a nat fun a => do
+  withLocalDeclD `b nat fun b => do
+  withLocalDeclD `R (← mkArrow nat (← mkArrow nat (mkSort .zero))) fun R => do
+  withLocalDeclD `P (← mkArrow nat (mkSort .zero)) fun P => do
+  withLocalDeclD `h (mkApp2 R x (mkApp2 (mkConst ``firstNat) a b)) fun h => do
+  withLocalDeclD `hb (mkApp P b) fun hb => do
+  withLocalDeclD `ha (← mkEq a (mkRawNatLit 7)) fun ha => do
+    let v ← checkSelection x #[h, hb, ha] #[h, ha]
+    let target ← resultOf v "R" v.inspection.root
+    unless label v target == "7" && v.data.atoms.size == 2 do
+      throwError "a discarded input contributed to the datum"
+
+-- The argument of g can itself require a proof to compute. The structural
+-- equality is needed to justify the answer, but is not a displayed fact.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `z t fun z => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `g (← mkArrow t t) fun g => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `shape (← mkEq b (wrap y)) fun shape => do
+  withLocalDeclD `inner (← mkEq (mkApp f x) y) fun inner => do
+  withLocalDeclD `outer (← mkEq (mkApp g (mkApp (mkConst ``peel) b)) z) fun outer => do
+  withLocalDeclD `h (mkApp P (mkApp g (mkApp f x))) fun h => do
+    let facts := #[h, outer, inner]
+    for obs in [#[], #[mkApp f x, mkApp g x]] do
+      let v ← checkSelection x (facts.push shape) facts obs
+      let mid ← resultOf v "f" v.inspection.root
+      let out ← resultOf v "g" mid
+      unless rows v "P" == #[#[out]] && label v out == "z" do
+        throwError "lost the result of a composition"
+
+-- Opposite spellings of the same equality must not set the simplifier looping.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `g (← mkArrow t t) fun g => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  let fx := mkApp f x
+  let gy := mkApp g y
+  withLocalDeclD `a (← mkEq fx gy) fun a => do
+  withLocalDeclD `b (← mkEq gy fx) fun b => do
+  withLocalDeclD `p (mkApp P fx) fun p => do
+    for facts in [#[a, b, p], #[p, b, a]] do
+      for obs in [#[], #[fx, gy]] do
+        let v ← checkSelection x facts facts obs
+        let out ← resultOf v "f" v.inspection.root
+        let some other := v.data.atoms.find? (·.label == "y") | throwError "missing y"
+        unless (← resultOf v "g" other.id) == out && rows v "P" == #[#[out]] do
+          throwError "two spellings of an equation gave different results"
+    withLocalDeclD `z t fun z => do
+    withLocalDeclD `known (← mkEq gy z) fun known => do
+      for facts in [#[a, known, p], #[p, known, b]] do
+        let v ← checkSelection x facts facts
+        let out ← resultOf v "f" v.inspection.root
+        unless label v out == "z" && rows v "P" == #[#[out]] do
+          throwError "the known result of g should also be the result of f"
+
+-- Alias cycles identify arguments without introducing a rewrite loop.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `z t fun z => do
+  withLocalDeclD `w t fun w => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `xy (← mkEq x y) fun xy => do
+  withLocalDeclD `yx (← mkEq y x) fun yx => do
+  withLocalDeclD `yz (← mkEq y z) fun yz => do
+  withLocalDeclD `zx (← mkEq z x) fun zx => do
+  withLocalDeclD `h (← mkEq (mkApp f x) w) fun h => do
+  withLocalDeclD `p (mkApp P (mkApp f y)) fun p => do
+    for facts in [#[xy, yx, h, p], #[p, h, zx, yz, xy]] do
+      let v ← checkSelection x facts facts
+      let out ← resultOf v "f" v.inspection.root
+      unless label v out == "w" && rows v "P" == #[#[out]] do
+        throwError "aliases of x should give the same result"
+
+private opaque indexed (n : Nat) (w : Fin n) : Nat := w.val
+
+-- An index of a dependent argument must keep its original type.
+#eval show Lean.Elab.TermElabM Unit from do
+  let nat := mkConst ``Nat
+  withLocalDeclD `x nat fun x => do
+  withLocalDeclD `y nat fun y => do
+  withLocalDeclD `z nat fun z => do
+  withLocalDeclD `f (← mkArrow nat nat) fun f => do
+  let fx := mkApp f x
+  let other := mkApp f (mkApp2 (mkConst ``firstNat) x z)
+  for (index, call) in [(fx, fx), (fx, other), (other, fx)] do
+    withLocalDeclD `w (mkApp (mkConst ``Fin) index) fun w => do
+    withLocalDeclD `h (← mkEq call y) fun h => do
+    withLocalDeclD `eq (← mkEq (mkApp2 (mkConst ``indexed) index w) z) fun eq => do
+      for facts in [#[h, eq], #[eq, h]] do
+        let v ← checkSelection x facts facts
+        let target ← resultOf v "f" v.inspection.root
+        let #[#[arg, _, out]] := rows v "indexed" | throwError "missing indexed application"
+        unless arg == target && label v out == "z" && (rows v "=").size == 1 do
+          throwError "substituted a dependent index"
+
+-- Constructor descriptions of the same result must also share the field.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `l (← mkEq (mkApp f x) (wrap a)) fun l => do
+  withLocalDeclD `r (← mkEq (wrap b) (mkApp f x)) fun r => do
+  withLocalDeclD `p (mkApp P a) fun p => do
+    for facts in orders l r p do
+      let v ← checkSelection x facts facts
+      let target ← resultOf v "f" v.inspection.root
+      let field ← resultOf v "field" target
+      unless rows v "P" == #[#[field]] && v.data.atoms.size == 3 do
+        throwError "two descriptions of the same field should share its atom"
+
 end RelevanceTest

@@ -120,6 +120,8 @@ public meta structure WalkState where
   provenance : Provenance := {}
   meanings : RelationMeanings := {}
   tables : FieldTables := {}
+  /-- Evidence for the rows produced by the walk, including equalities used
+      to compute inputs and to recover a Boolean guard. -/
   tableProofs : Array Expr := #[]
   /-- One observation input per represented atom, including symbolic holes and
       custom roots. The first term for a merged atom is retained. -/
@@ -287,9 +289,11 @@ public meta structure WalkConfig where
   observations : Array Expr := #[]
   /-- Checked evaluation/simplification results prepared before the final walk. -/
   observationResults : ExprStructMap Simp.Result := {}
-  /-- Look up an equation by the values of its inputs. Its proof remains at
-      the original application, which can have a different spelling. -/
-  equationSources : ExprStructMap (ExprStructMap Expr) := {}
+  /-- Checked function equations indexed by the call at its computed inputs.
+      Only populated after selecting the facts for this inspection. -/
+  equations : ExprStructMap Expr := {}
+  /-- Replacing these calls would change the type of another represented value. -/
+  indexCalls : ExprStructMap Expr := {}
   /-- Named applications kept as atomic boundaries inside observation results. -/
   observationResiduals : Std.HashSet ExprStructEq := {}
   /-- The represented domain before observation-derived structure is added. -/
@@ -901,9 +905,23 @@ public meta def dataArgsOf (e : Expr) : MetaM (Array Expr) := do
   let arguments := e.getAppArgs
   return (← dataArgumentIndexesOf e).map (arguments[·]!)
 
+/-- Lean elaborates a Boolean guard as the proposition `b = true`. Recover
+    the data argument with Lean's own equation for `cond`. An arbitrary
+    proposition and its decision procedure remain fixed parameters. -/
+private meta def booleanChoice? (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  unless e.isAppOfArity ``ite 5 do return none
+  let #[ty, guard, _, yes, no] := e.getAppArgs | return none
+  let some (_, b, truth) := guard.eq? | return none
+  unless truth.isConstOf ``true && !(← isProofLikeType ty) do return none
+  let h := mkApp4 (mkConst ``Bool.cond_eq_ite e.getAppFn.constLevels!) ty b yes no
+  let some (_, choice, original) := (← inferType h).eq? | return none
+  unless ← isDefEqGuarded original e do return none
+  return some (choice, h)
+
 /-- Read a named application as a point in the function's graph. Constructors
     are values, not functions being observed. -/
 public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr)) := do
+  let side := (← booleanChoice? side).map Prod.fst |>.getD side
   let head := side.getAppFn
   if let .const n _ := head then
     if (← getEnv).find? n matches some (.ctorInfo _) then return none
@@ -916,12 +934,36 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
 public meta def equationCall? (e : Expr) : MetaM (Option (String × Array Expr)) :=
   if e.isAppOf ``OfNat.ofNat then pure none else graphSide? e
 
-/-- Use a function equation to simplify the call to its result. Rewriting
-    `x` to `f x` instead would expand a fixed point without end. -/
+/-- Arithmetic drawn as one number rather than unfolded into its implementation. -/
+public meta def isArithmeticApplication (e : Expr) : Bool :=
+  e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HSub.hSub 6 ||
+    e.isAppOfArity ``HMul.hMul 6 || e.isAppOfArity ``HDiv.hDiv 6 ||
+    e.isAppOfArity ``HMod.hMod 6 || e.isAppOfArity ``Neg.neg 3 ||
+    e.isAppOfArity ``Nat.cast 3 || e.isAppOfArity ``Nat.succ 1 || e.isAppOfArity ``Nat.add 2
+
+/-- The notation alone does not identify a number. An overloaded operator can
+    compute a value of an arbitrary datatype. -/
+private meta def isNumericArithmetic (e : Expr) : MetaM Bool := do
+  unless isArithmeticApplication e do return false
+  let type ← whnf (← inferType e)
+  return type.isConstOf ``Nat || type.isConstOf ``Int
+
+/-- Rewrite a call to its result in either orientation. Between calls, keep
+    numeric expressions as results and use Lean's simplifier order to break
+    ties. Otherwise two copies of the same equality can rewrite in a loop. -/
 public meta def orientCallForSimp (proof : Expr) : MetaM Expr := do
   let some (_, lhs, rhs) := (← inferType proof).eq? | return proof
-  if (← equationCall? lhs).isNone && (← equationCall? rhs).isSome then
-    return ← mkEqSymm proof
+  -- Orient aliases toward the nearer declaration, including when both
+  -- directions occur in the context.
+  if let (.fvar x, .fvar y) := (lhs, rhs) then
+    if (← x.getDecl).index > (← y.getDecl).index then return ← mkEqSymm proof
+    return proof
+  if (← equationCall? rhs).isNone then return proof
+  if (← equationCall? lhs).isNone then return ← mkEqSymm proof
+  let left ← isNumericArithmetic lhs
+  let right ← isNumericArithmetic rhs
+  let reverse ← if left != right then pure left else acLt lhs rhs .reduceSimpleOnly
+  if reverse then return ← mkEqSymm proof
   return proof
 
 /-- Identify a declaration together with its fixed inputs. Number local variables from
@@ -977,6 +1019,12 @@ public meta def relationIdFor (meanings : RelationMeanings)
     arguments are fixed, including data in a partial application. -/
 public meta def applicationRelationId (app : Expr) (types : Array String)
     (isFunction : Bool) (observed? : Option Nat := none) : StateT WalkState MetaM String := do
+  let (app, observed?) ← do
+    let some (choice, proof) ← liftM (booleanChoice? app) | pure (app, observed?)
+    modify fun s => { s with tableProofs := s.tableProofs.push proof }
+    -- The two branch arguments follow a Boolean instead of a proposition
+    -- and a Decidable instance.
+    pure (choice, observed?.map (· - 1))
   let columns ← match observed? with
     | some i => pure #[i]
     | none => dataArgumentIndexesOf app
@@ -1062,12 +1110,13 @@ public meta partial def substituteKnown (refinements : Std.HashMap FVarId Expr)
 /-- Retain the names of fields and the arguments of an unevaluated call.
 Use local equalities when they enable a further computation. -/
 private meta def whnfForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
-  let value ← whnf e
+  let reduce := if cfg.functionGraphs then reduceCall else whnf
+  let value ← reduce e
   if cfg.refinements.isEmpty || !value.hasFVar || value.isFVar || (← isConstructorApp value) then
     return value
   let refined := substituteKnown cfg.refinements 8 value
   if refined.equal value || (← observedGraphSide? cfg refined).isSome then return value
-  let result ← whnf refined
+  let result ← reduce refined
   return if result.equal refined then value else result
 
 /-- Replace an observation's explicit argument, preserving elaborated implicit arguments. -/
@@ -1544,20 +1593,6 @@ private meta def walkSymbolicResult? (cfg : WalkConfig) (e : Expr) :
     return some (← symbolicObservationResult cfg e)
   return none
 
-/-- Arithmetic drawn as one number rather than unfolded into its implementation. -/
-public meta def isArithmeticApplication (e : Expr) : Bool :=
-  e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HSub.hSub 6 ||
-    e.isAppOfArity ``HMul.hMul 6 || e.isAppOfArity ``HDiv.hDiv 6 ||
-    e.isAppOfArity ``HMod.hMod 6 || e.isAppOfArity ``Neg.neg 3 ||
-    e.isAppOfArity ``Nat.cast 3 || e.isAppOfArity ``Nat.succ 1 || e.isAppOfArity ``Nat.add 2
-
-/-- The notation alone does not identify a number. An overloaded operator can
-    compute a value of an arbitrary datatype. -/
-private meta def isNumericArithmetic (e : Expr) : MetaM Bool := do
-  unless isArithmeticApplication e do return false
-  let type ← whnf (← inferType e)
-  return type.isConstOf ``Nat || type.isConstOf ``Int
-
 /-- An atom already drawn for `e`. Observation results are keyed by their
     simplified spelling, which writes numerals as raw literals, not `OfNat.ofNat`. -/
 private meta def drawnNumber? (e : Expr) : StateT WalkState MetaM (Option String) := do
@@ -1570,7 +1605,8 @@ private meta def drawnNumber? (e : Expr) : StateT WalkState MetaM (Option String
 private meta def equalNumber? (cfg : WalkConfig) (e : Expr) :
     StateT WalkState MetaM (Option String) := do
   let value := e.replace fun subterm =>
-    cfg.observationResults[(⟨subterm⟩ : ExprStructEq)]?.map (·.expr)
+    (cfg.observationResults[(⟨subterm⟩ : ExprStructEq)]?.map (·.expr)) <|>
+      cfg.equations[(⟨subterm⟩ : ExprStructEq)]?
   let type ← inferType e
   for (key, id) in (← get).applicationAtoms.toArray do
     unless isArithmeticApplication key.val do continue
@@ -1641,7 +1677,11 @@ public meta def keepsSymbolicCall (cfg : WalkConfig) (e : Expr) : MetaM Bool := 
   let type ← whnf (← inferType e)
   unless type.isConstOf ``Nat || type.isConstOf ``Int do return false
   if (← graphSide? e).isNone then return false
-  return (← observationValue? e).isNone
+  -- A projection can already have returned one of its inputs. The other
+  -- inputs no longer contribute to the result, even if it is a number.
+  let value ← whnfForWalk cfg e
+  if value.isFVar || value.isMVar then return false
+  return (← observationValue? value).isNone
 
 /-- Use the expression walk's spelling of a data argument for both relevance
     and matching function equations. -/
@@ -1651,27 +1691,64 @@ public meta def inputForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
       (← keepsSymbolicCall cfg e) then return e
   whnfForWalk cfg e
 
-/-- Reduce only data inputs. The head and its fixed parameters identify
-    the operation whose result is known. -/
-public meta def callAtInputs (cfg : WalkConfig) (call : Expr) : MetaM Expr := do
+/-- Reduce data arguments from the inside out, leaving the operation and
+    fixed parameters in place. In `g (f x)`, a checked result for `f x`
+    supplies the argument of `g`. Only descend into the original arguments.
+    Return the evidence for any change of operation (a Boolean `if`). -/
+public meta partial def callAtInputs (cfg : WalkConfig) (call : Expr) (forLookup := true) :
+    MetaM (Expr × Array Expr) := do
+  let rec visit (e : Expr) (proofs : Array Expr) : MetaM (Expr × Array Expr) := withIncRecDepth do
+    if let some index := cfg.indexCalls[(⟨e⟩ : ExprStructEq)]? then return (index, proofs)
+    let (e, proofs) := match ← booleanChoice? e with
+      | some (choice, proof) => (choice, proofs.push proof)
+      | none => (e, proofs)
+    let mut proofs := proofs
+    let mut args := e.getAppArgs
+    for i in ← dataArgumentIndexesOf e do
+      let arg := args[i]!
+      let (key, steps) ← if arg.isApp then visit arg proofs else pure (arg, proofs)
+      proofs := steps
+      let value ← match cfg.equations[(⟨key⟩ : ExprStructEq)]? with
+        | some result => normalizeReferenceTerm (substituteKnown cfg.refinements 8 result)
+        | none => inputForWalk cfg key
+      args := args.set! i value
+    return (mkAppN e.getAppFn args, proofs)
   let mut args := call.getAppArgs
   for i in ← dataArgumentIndexesOf call do
-    let arg ← normalizeReferenceTerm (substituteKnown cfg.refinements 8 args[i]!)
-    args := args.set! i (← inputForWalk cfg arg)
-  return mkAppN call.getAppFn args
+    -- Use aliases to look up equations. Otherwise a bare argument retains
+    -- its name, even if its literal value is known.
+    let arg := if forLookup then substituteKnown cfg.refinements 8 args[i]! else args[i]!
+    args := args.set! i (← normalizeReferenceTerm arg)
+  let (key, proofs) ← visit (mkAppN call.getAppFn args) #[]
+  if !key.equal call then
+    -- Rewriting an index may require transporting another argument.
+    let valid ← withoutModifyingState <| withNewMCtxDepth <| observing? do
+      check key
+      guard (← isDefEqGuarded (← inferType key) (← inferType call))
+    if valid.isNone then return (call, #[])
+  return (key, proofs)
 
-/-- Prefer the result of an observation. If it stayed symbolic, a checked
-    equation for the same call may still give its value. -/
+/-- Use the same inputs at the root, in a field and in a fact, including
+    when the result of the call itself is unknown. -/
+private meta def callForWalk (cfg : WalkConfig) (e : Expr) : StateT WalkState MetaM Expr := do
+  if !cfg.functionGraphs || !cfg.shareSymbolicValues || !e.isApp ||
+      cfg.observationResiduals.contains ⟨e⟩ || cfg.observationResults.contains ⟨e⟩ ||
+      (← graphSide? e).isNone then return e
+  let (input, proofs) ← callAtInputs cfg e (forLookup := !cfg.equations.isEmpty)
+  unless proofs.isEmpty do modify fun s => { s with tableProofs := s.tableProofs ++ proofs }
+  return input
+
+/-- Prefer an evaluated observation. A checked equation may supply the
+    result when evaluation alone could not. -/
 private meta def knownCallResult? (cfg : WalkConfig) (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  if cfg.indexCalls.contains ⟨e⟩ then return none
   if let some result := cfg.observationResults[(⟨e⟩ : ExprStructEq)]? then
     unless result.expr.equal e do return some (e, result.expr)
-  if cfg.equationSources.isEmpty || !e.isApp then return none
-  let some equations := cfg.equationSources[(⟨e.getAppFn⟩ : ExprStructEq)]? | return none
-  let key ← callAtInputs cfg e
-  let some source := equations[(⟨key⟩ : ExprStructEq)]? | return none
-  let some result := cfg.observationResults[(⟨source⟩ : ExprStructEq)]? | return none
-  if result.expr.equal e then return none
-  return some (source, result.expr)
+  if cfg.equations.isEmpty || !e.isApp then return none
+  let key ← if cfg.equations.contains ⟨e⟩ then pure e else Prod.fst <$> callAtInputs cfg e
+  let some result := cfg.equations[(⟨key⟩ : ExprStructEq)]? | return none
+  if result.equal e then return none
+  return some (key, result)
 
 /-- Emit a named application `f xs` as the graph point `f[xs, f xs]`.
     Repeated applications reuse the same output atom. -/
@@ -1718,7 +1795,9 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   let some (relation, arguments) ← graphSide? e | return none
   -- Resolve the result before minting an atom for the application. Removing
   -- this entry also guards self-referential residual rewrites.
-  let nested := { cfg with observationResults := cfg.observationResults.erase ⟨source⟩ }
+  let nested := { cfg with
+    observationResults := cfg.observationResults.erase ⟨source⟩
+    equations := cfg.equations.erase ⟨source⟩ }
   -- Arithmetic is drawn as its value. Its operands appear in the value's label,
   -- not as `hAdd`-style tuples with an atom for each literal.
   if ← isNumericArithmetic e then
@@ -1729,7 +1808,9 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   let mut ids := #[]
   let mut types := #[]
   for argument in arguments do
-    ids := ids.push (← recurse nested argument)
+    -- Arguments are smaller terms. They can themselves use this equation,
+    -- as in `f (f x)` when `f x = x`. Only the result risks re-entering it.
+    ids := ids.push (← recurse cfg argument)
     types := types.push (← sigOfType (← inferType argument))
   let resultId ← recurse nested result
   ids := ids.push resultId
@@ -1971,6 +2052,7 @@ private meta def withSelectorTerm (cfg : WalkConfig) (term : Expr)
     representative. -/
 public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
     (ctx : WalkCtx := {}) : StateT WalkState MetaM String := withSelectorTerm cfg eOrig do
+  let eOrig ← callForWalk cfg eOrig
   -- Before whnf unfolds it.
   let origName := eOrig.getAppFn.constName?
   let mode ← shiftForWrappers ctx.mode (← Meta.inferType eOrig)
@@ -1990,6 +2072,10 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
   let ty ← Meta.inferType e
   if let some id ← holeAtom? cfg (fun c => walkExpr cfg c { mode, ancestors := ctx.ancestors })
       e ty then
+    -- A projection may be the first occurrence of a local. Interpret the
+    -- atom by that local before recording the source expression as an alias.
+    if cfg.recordSelectorTerms && !eOrig.equal e then
+      modify (·.rememberSelectorTerm e id)
     rememberObservationTerm (cfg.recordTerms || !cfg.observations.isEmpty) e id
     return id
   let tyKey ← Meta.whnf ty
@@ -2186,6 +2272,7 @@ public meta partial def referenceRelationalize (e : Expr) (cfg : WalkConfig := {
   -- Pass 1: every subterm a fresh atom.
   let rec refWalk (cfg : WalkConfig) (eOrig : Expr) (ctx : WalkCtx) :
       StateT WalkState MetaM String := do
+    let eOrig ← callForWalk cfg eOrig
     let origName := eOrig.getAppFn.constName?
     let mode ← shiftForWrappers ctx.mode (← Meta.inferType eOrig)
     if let some id ← walkComputed? cfg eOrig

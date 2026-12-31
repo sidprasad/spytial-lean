@@ -59,12 +59,9 @@ value. An argument discarded by the computation gives no reason to include
 facts about that argument. The same applies to the inputs of a function or
 predicate. If `first a b` evaluates to `a`, a fact `R x (first a b)` can lead
 from `x` to `a` without bringing in facts about `b`. If a call remains
-unevaluated, its data arguments are still accessible.
-
-An equation can give the result of a call mentioned by another fact. Given
-`f (first a b) = y` and `R a (f a)`, the tuples for `f` and `R` both connect
-`a` to `y`, whichever fact appears first. Writing `x = f x` gives a single
-loop at `x`. For simplification the equation replaces `f x` with `x`.
+unevaluated, its data arguments are still accessible. A Boolean choice
+with an unknown guard retains the guard and both alternatives. Once the
+guard is known, only the chosen alternative contributes to the result.
 
 Repeat the two rules until no new facts qualify. This gives the **least fixed
 point**. In particular, a fact cannot supply its own missing inputs. The earlier
@@ -74,8 +71,26 @@ facts leaves membership unchanged. The selected proofs retain their original
 order for display.
 
 An equation can help evaluate a term without belonging in the inspection of
-its result. Both the initial walk and the final diagram use the same structural
-equalities for computation. Only relevant facts supply rows from the context.
+its result. Only relevant facts supply rows from the context.
+
+### Which calls share a result?
+
+Given `f x = y`, the calls `g (f x)` and `g y` should share one result, even
+if that result is unknown. If the context also contains `g (first y x) = z`,
+both calls give `z`. The same holds in the opposite proof order, or if one
+of the calls occurs in a field of the inspected value.
+
+After relevance selection, the inspector compares calls at their computed
+inputs. An equation can supply an input to another call. Two equations for
+the same call can identify two names for its result. Lean checks the resulting
+equalities. They help interpret the selected facts without selecting new ones.
+Writing `x = f x` gives one loop at `x`.
+
+An index needs special care. Given `w : Fin (f x)` and `f x = y`, replacing
+`f x` by `y` in `g (f x) w` could leave `w` at the wrong type. The diagram
+keeps `f x` as the index and shows the equality separately.
+
+### Local names
 
 Matching expands local definitions and keeps the names of observers such as
 `height`. Types, proofs, instances, function names and incidental closed scalars

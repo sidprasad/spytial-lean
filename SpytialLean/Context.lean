@@ -1,6 +1,7 @@
 module
 
 public meta import SpytialLean.Context.Forward
+public meta import SpytialLean.TypeShape
 
 namespace SpytialLean
 
@@ -147,7 +148,8 @@ Proof subjects contribute their own decomposition; value subjects collect permit
 Each admitted proof is checked in the original scope. Aesop's temporary hypotheses never escape. -/
 private def collectEvidence (scope : LocalContext) (subject : Expr) (config : InspectionConfig) :
     MetaM InspectionContext := withoutModifyingState <| withNewMCtxDepth do
-  let root ← instantiateMVars (← whnf subject)
+  let reduced ← if ← isProof subject then whnf subject else reduceCall subject
+  let root ← instantiateMVars reduced
   if root.hasMVar || root.hasLevelMVar then
     throwError "spytial: the inspected subject contains unresolved metavariables"
   let mut ctx : InspectionContext := {

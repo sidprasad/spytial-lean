@@ -78,6 +78,18 @@ public meta def relationHeadName? (head : Expr) : MetaM (Option String) := do
   | .fvar fvarId => return some (hypLabel (← fvarId.getUserName))
   | _ => return none
 
+/-- A match waiting on an input still denotes a call. Keep its data arguments
+    together, before Lean hides the guard in a decision procedure and the
+    alternatives in lambdas. -/
+public meta def reduceCall (e : Expr) : MetaM Expr := do
+  let value ← whnf e
+  if value.equal e then return value
+  let some head := value.getAppFn.constName? | return value
+  if ((← getEnv).find? head matches some (.recInfo _)) || (← isMatcherApp value) then
+    let source ← if e.isApp then pure e else zetaReduce e
+    if source.isApp && (← relationHeadName? source.getAppFn).isSome then return source
+  return value
+
 /-- The relation an equality hypothesis emits into when it does not refine a
     variable (`f a = g b`). -/
 public meta def eqRelName : String := "="
