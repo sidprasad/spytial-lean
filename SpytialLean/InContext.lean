@@ -36,11 +36,9 @@ public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleSh
   unless ← isProp proposition do return none
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
-    -- A numeral in a retained equality is a value, including at a dependent index.
-    let side := fun (e : Expr) => if e.isAppOf ``OfNat.ofNat then pure none else graphSide? e
-    if let some (name, args) ← side domain then
+    if let some (name, args) ← equationCall? domain then
       return some { relation := name, application := domain, arguments := args.push result }
-    if let some (name, args) ← side result then
+    if let some (name, args) ← equationCall? result then
       return some { relation := name, application := result, arguments := args.push domain }
   if (negated? proposition).isSome then return none
   let some name ← propRelName? proposition.getAppFn | return none
@@ -365,25 +363,30 @@ private meta def prepareContextObservations (context : InspectionContext) (confi
       domain (contextProofs ++ answers)
   return prepared
 
-/-- A local equation such as `height t = k + 1` gives the value of an unobserved
-    numeric call. Every occurrence of the call is then drawn as that value, with
-    the equation as its proof, instead of being unfolded into its definition. -/
+/-- A checked equation can supply the value of a call that would otherwise
+    remain symbolic. Index the equation before drawing any facts, so a use
+    of the call can precede the equation that gives its result. -/
 private meta def addEquationResults (context : InspectionContext) (config : WalkConfig) :
     MetaM WalkConfig := do
   let mut results := config.observationResults
+  let mut sources := config.equationSources
   for fact in context.proofs do
     let some (_, lhs, rhs) := (← displayedProposition fact).eq? | continue
     let (call, value, proof) ←
-      if (← graphSide? lhs).isSome then pure (lhs, rhs, fact)
-      else if (← graphSide? rhs).isSome then pure (rhs, lhs, ← mkEqSymm fact)
+      if (← equationCall? lhs).isSome then pure (lhs, rhs, fact)
+      else if (← equationCall? rhs).isSome then pure (rhs, lhs, ← mkEqSymm fact)
       else continue
-    unless call.hasFVar || call.hasMVar do continue
-    if results.contains ⟨call⟩ then continue
-    if config.observations.any (·.getAppFn.equal call.getAppFn) then continue
+    if results[(⟨call⟩ : ExprStructEq)]?.any (!·.expr.equal call) then continue
     if (value.find? (·.equal call)).isSome then continue
-    unless ← isPrimitiveLabelType (← inferType call) do continue
+    unless (← isPrimitiveLabelType (← inferType call)) || (← inputForWalk config call).equal call do
+      continue
+    let head := ExprStructEq.mk call.getAppFn
+    let equations := sources.getD head {}
+    let key ← callAtInputs config call
+    if equations.contains ⟨key⟩ then continue
+    sources := sources.insert head (equations.insert ⟨key⟩ call)
     results := results.insert ⟨call⟩ { expr := value, proof? := some proof }
-  return { config with observationResults := results }
+  return { config with observationResults := results, equationSources := sources }
 
 /-- Translate local evidence into Spytial's relational data. The proof types determine which
     relations and refinements can be displayed. Requested observations parameterize the
@@ -712,9 +715,11 @@ private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr
       let mut eq ← mkEqRefl fact.getAppFn
       for x in fact.getAppArgs, y in q.getAppArgs do
         let arg ← if ← isDefEq x y then mkEqRefl x else do
-          if let some h ← provePredicate? ev (← mkEq x y) then pure h else do
-            let some h ← proveByEqualities? ev x y | failure
-            pure h
+          let goal ← mkEq x y
+          if let some h ← provePredicate? ev goal then pure h
+          else if let some h ← proveByEqualities? ev x y then pure h
+          else if let some h ← proveByRefinement? ev goal then pure h
+          else failure
         eq ← mkCongr eq arg
       mkEqMP eq proof) | continue
     return some p

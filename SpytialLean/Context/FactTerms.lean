@@ -89,15 +89,12 @@ private partial def termsInExpression (cfg : WalkConfig) (root : Expr) (args : A
               terms := s.terms.insert whole
               constructedInputs := s.constructedInputs.insert whole }
             return
-          -- A computed argument can be a variable, too. Follow its value without
-          -- following arguments that disappeared. Observed calls and symbolic
-          -- numbers keep the spelling used by the expression walk.
-          if (e.isApp || e.isProj) && !(← isNumericArithmetic e) &&
-              (← observedGraphSide? cfg e).isNone && !(← keepsSymbolicCall cfg e) then
-            let value ← whnfForWalk cfg e
-            unless value.equal e do
-              visit value false
-              return
+          -- A computed argument can be a variable, too. Follow its value
+          -- without following arguments that disappeared.
+          let value ← inputForWalk cfg e
+          unless value.equal e do
+            visit value false
+            return
       unless e.isAppOfArity ``Eq 3 do
         if let some (_, arguments) ← graphSide? e then
           for arg in arguments do visit arg true

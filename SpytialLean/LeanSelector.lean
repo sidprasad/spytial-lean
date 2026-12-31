@@ -247,7 +247,8 @@ meta def preparePredicateEvidence (evidence : SelectorEvidence) :
     unless ← isProp proposition do continue
     let proof ← checkPredicateProof proposition proof
     facts := facts.push (proposition, proof)
-    theorems ← theorems.add (.other (.num `spytial.selector facts.size)) #[] proof
+    theorems ← theorems.add (.other (.num `spytial.selector facts.size)) #[]
+      (← orientCallForSimp proof)
   let simpContext ← Simp.mkContext
     (config := { maxSteps := 1000, autoUnfold := true })
     (simpTheorems := #[theorems]) (congrTheorems := ← getSimpCongrTheorems)

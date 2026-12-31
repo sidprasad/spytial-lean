@@ -287,6 +287,9 @@ public meta structure WalkConfig where
   observations : Array Expr := #[]
   /-- Checked evaluation/simplification results prepared before the final walk. -/
   observationResults : ExprStructMap Simp.Result := {}
+  /-- Look up an equation by the values of its inputs. Its proof remains at
+      the original application, which can have a different spelling. -/
+  equationSources : ExprStructMap (ExprStructMap Expr) := {}
   /-- Named applications kept as atomic boundaries inside observation results. -/
   observationResiduals : Std.HashSet ExprStructEq := {}
   /-- The represented domain before observation-derived structure is added. -/
@@ -909,6 +912,18 @@ public meta def graphSide? (side : Expr) : MetaM (Option (String × Array Expr))
   if args.isEmpty then return none
   return some (name, args)
 
+/-- A numeral in an equation denotes a value, even before reduction. -/
+public meta def equationCall? (e : Expr) : MetaM (Option (String × Array Expr)) :=
+  if e.isAppOf ``OfNat.ofNat then pure none else graphSide? e
+
+/-- Use a function equation to simplify the call to its result. Rewriting
+    `x` to `f x` instead would expand a fixed point without end. -/
+public meta def orientCallForSimp (proof : Expr) : MetaM Expr := do
+  let some (_, lhs, rhs) := (← inferType proof).eq? | return proof
+  if (← equationCall? lhs).isNone && (← equationCall? rhs).isSome then
+    return ← mkEqSymm proof
+  return proof
+
 /-- Identify a declaration together with its fixed inputs. Number local variables from
     the start of Γ so that shadowing and fresh variable IDs cannot conflate parameters.
     Only the declaration itself, never this string, is applied to the columns. -/
@@ -1046,7 +1061,7 @@ public meta partial def substituteKnown (refinements : Std.HashMap FVarId Expr)
 
 /-- Retain the names of fields and the arguments of an unevaluated call.
 Use local equalities when they enable a further computation. -/
-public meta def whnfForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
+private meta def whnfForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
   let value ← whnf e
   if cfg.refinements.isEmpty || !value.hasFVar || value.isFVar || (← isConstructorApp value) then
     return value
@@ -1334,7 +1349,8 @@ public meta def prepareObservations (cfg : WalkConfig) (values : Array Expr)
         if (← getConstInfo name).isDefinition then
           theorems ← theorems.addDeclToUnfold name
     for index in [:proofs.size] do
-      theorems ← theorems.add (.other (.num `spytial.observing index)) #[] proofs[index]!
+      theorems ← theorems.add (.other (.num `spytial.observing index)) #[]
+        (← orientCallForSimp proofs[index]!)
     let context ← Simp.mkContext (config := { maxSteps := cfg.maxObservationSteps })
       (simpTheorems := #[theorems]) (congrTheorems := ← getSimpCongrTheorems)
     let simprocs := #[(← Simp.getSimprocs)]
@@ -1537,7 +1553,7 @@ public meta def isArithmeticApplication (e : Expr) : Bool :=
 
 /-- The notation alone does not identify a number. An overloaded operator can
     compute a value of an arbitrary datatype. -/
-public meta def isNumericArithmetic (e : Expr) : MetaM Bool := do
+private meta def isNumericArithmetic (e : Expr) : MetaM Bool := do
   unless isArithmeticApplication e do return false
   let type ← whnf (← inferType e)
   return type.isConstOf ``Nat || type.isConstOf ``Int
@@ -1627,6 +1643,36 @@ public meta def keepsSymbolicCall (cfg : WalkConfig) (e : Expr) : MetaM Bool := 
   if (← graphSide? e).isNone then return false
   return (← observationValue? e).isNone
 
+/-- Use the expression walk's spelling of a data argument for both relevance
+    and matching function equations. -/
+public meta def inputForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
+  unless e.isApp || e.isProj do return e
+  if (← isNumericArithmetic e) || (← observedGraphSide? cfg e).isSome ||
+      (← keepsSymbolicCall cfg e) then return e
+  whnfForWalk cfg e
+
+/-- Reduce only data inputs. The head and its fixed parameters identify
+    the operation whose result is known. -/
+public meta def callAtInputs (cfg : WalkConfig) (call : Expr) : MetaM Expr := do
+  let mut args := call.getAppArgs
+  for i in ← dataArgumentIndexesOf call do
+    let arg ← normalizeReferenceTerm (substituteKnown cfg.refinements 8 args[i]!)
+    args := args.set! i (← inputForWalk cfg arg)
+  return mkAppN call.getAppFn args
+
+/-- Prefer the result of an observation. If it stayed symbolic, a checked
+    equation for the same call may still give its value. -/
+private meta def knownCallResult? (cfg : WalkConfig) (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  if let some result := cfg.observationResults[(⟨e⟩ : ExprStructEq)]? then
+    unless result.expr.equal e do return some (e, result.expr)
+  if cfg.equationSources.isEmpty || !e.isApp then return none
+  let some equations := cfg.equationSources[(⟨e.getAppFn⟩ : ExprStructEq)]? | return none
+  let key ← callAtInputs cfg e
+  let some source := equations[(⟨key⟩ : ExprStructEq)]? | return none
+  let some result := cfg.observationResults[(⟨source⟩ : ExprStructEq)]? | return none
+  if result.expr.equal e then return none
+  return some (source, result.expr)
+
 /-- Emit a named application `f xs` as the graph point `f[xs, f xs]`.
     Repeated applications reuse the same output atom. -/
 private meta def emitFunctionGraph? (cfg : WalkConfig)
@@ -1667,17 +1713,16 @@ private meta def addComputedTuple (id relation : String) (types ids : Array Stri
 private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
     (recurse : WalkConfig → Expr → StateT WalkState MetaM String) :
     StateT WalkState MetaM (Option String) := do
-  let some result := cfg.observationResults[(⟨e⟩ : ExprStructEq)]? | return none
-  if result.expr.equal e then return none
+  let some (source, result) ← knownCallResult? cfg e | return none
   if let some id := (← get).applicationAtoms[(⟨e⟩ : ExprStructEq)]? then return some id
   let some (relation, arguments) ← graphSide? e | return none
   -- Resolve the result before minting an atom for the application. Removing
   -- this entry also guards self-referential residual rewrites.
-  let nested := { cfg with observationResults := cfg.observationResults.erase ⟨e⟩ }
+  let nested := { cfg with observationResults := cfg.observationResults.erase ⟨source⟩ }
   -- Arithmetic is drawn as its value. Its operands appear in the value's label,
   -- not as `hAdd`-style tuples with an atom for each literal.
   if ← isNumericArithmetic e then
-    let resultId ← recurse nested result.expr
+    let resultId ← recurse nested result
     modify fun state =>
       { state with applicationAtoms := state.applicationAtoms.insert ⟨e⟩ resultId }
     return some resultId
@@ -1686,7 +1731,7 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   for argument in arguments do
     ids := ids.push (← recurse nested argument)
     types := types.push (← sigOfType (← inferType argument))
-  let resultId ← recurse nested result.expr
+  let resultId ← recurse nested result
   ids := ids.push resultId
   types := types.push (← sigOfType (← inferType e))
   let relationId ← applicationRelationId e types true
@@ -2018,9 +2063,7 @@ public meta def addObservation (cfg : WalkConfig) (source result : Expr)
   let resultType := ← sigOfType (← inferType result)
   types := types.push resultType
   let relationId ← applicationRelationId source types true observed?
-  let reducedResult ← match cfg.observationResults[(⟨result⟩ : ExprStructEq)]? with
-    | some normalized => pure normalized.expr
-    | none => pure result
+  let reducedResult := (← knownCallResult? cfg result).map Prod.snd |>.getD result
   let state ← get
   let mut knownResult? := state.applicationAtoms[(⟨result⟩ : ExprStructEq)]?
   if knownResult?.isNone then

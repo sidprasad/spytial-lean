@@ -61,6 +61,11 @@ predicate. If `first a b` evaluates to `a`, a fact `R x (first a b)` can lead
 from `x` to `a` without bringing in facts about `b`. If a call remains
 unevaluated, its data arguments are still accessible.
 
+An equation can give the result of a call mentioned by another fact. Given
+`f (first a b) = y` and `R a (f a)`, the tuples for `f` and `R` both connect
+`a` to `y`, whichever fact appears first. Writing `x = f x` gives a single
+loop at `x`. For simplification the equation replaces `f x` with `x`.
+
 Repeat the two rules until no new facts qualify. This gives the **least fixed
 point**. In particular, a fact cannot supply its own missing inputs. The earlier
 proof search has a budget. [Relevance](../SpytialLean/Relevance.lean) has no

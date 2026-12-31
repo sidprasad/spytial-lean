@@ -27,10 +27,11 @@ private meta def rows (v : ContextView) (name : String) : Array (Array String) :
 private meta def orders (a b c : Expr) : Array (Array Expr) :=
   #[#[a, b, c], #[a, c, b], #[b, a, c], #[b, c, a], #[c, a, b], #[c, b, a]]
 
-private meta def checkSelection (x : Expr) (facts keep : Array Expr) : MetaM ContextView := do
+private meta def checkSelection (x : Expr) (facts keep : Array Expr)
+    (observations : Array Expr := #[]) : MetaM ContextView := do
   let i : InspectionContext := {
     root := x, proofs := facts, scope := ← getLCtx, localInstances := ← getLocalInstances }
-  let (_, some view) ← inspectPreparedContext x i {} {} #[] #[] | throwError "no datum"
+  let (_, some view) ← inspectPreparedContext x i {} {} observations #[] | throwError "no datum"
   let expected := facts.filter fun h => keep.any (·.equal h)
   unless view.context.proofs == expected do
     throwError "Expected {expected}, selected {view.context.proofs} from {facts}"
@@ -217,7 +218,27 @@ local instance : Add T := ⟨first⟩
           let #[#[source, _]] := rows v "f" | throwError "missing function tuple"
           unless source == v.inspection.root && v.data.atoms.size == 2 do
             throwError "expected the computed argument at the root"
+          let observed ← checkSelection a facts #[pa, eq] #[mkApp f a]
+          let fromRoot := (rows observed "f").filter (·[0]? == some observed.inspection.root)
+          let #[#[_, result]] := fromRoot | throwError "expected one result of f at the root"
+          unless observed.data.atoms.any (fun atom => atom.id == result && atom.label == "x") do
+            throwError "observation lost the known result of f"
           if extra.isEmpty then discard <| checkSelection b facts #[pb]
+    -- A predicate can use a result before the equation supplies it. The two
+    -- facts may also use different expressions for the same input.
+    let localName := mkLet `v t dropped (mkBVar 0)
+    for (arg, root, extra) in [(nested, a, #[shape]), (localName, a, #[]), (b, wrap a, #[shape])] do
+      let call := mkApp f root
+      withLocalDeclD `use (mkApp2 R root call) fun use => do
+      withLocalDeclD `eq (← mkEq x (mkApp f arg)) fun eq => do
+        for pair in [#[use, eq], #[eq, use]] do
+          for obs in [#[], #[call]] do
+            let facts := pair ++ extra
+            let shared ← checkSelection root facts (if arg.equal b then facts else pair) obs
+            let #[row] := rows shared "R" | throwError "missing predicate on a known result"
+            let fromRoot := (rows shared "f").filter (·[0]? == some shared.inspection.root)
+            unless fromRoot == #[row] do
+              throwError "the predicate and equation must share the result of f"
     -- Explicitly observing peel keeps the call. Its constructed input must
     -- then be accessible in its own right. The field a alone is insufficient.
     let arg := mkApp (mkConst ``peel) (wrap a)
@@ -332,9 +353,10 @@ example (a b : T) : edge a b = (next a = b) := rfl
   withLocalDeclD `w t fun w => do
   withLocalDeclD `u t fun u => do
   let links := #[(`uu, u, u), (`wz, w, z), (`zz, z, z), (`yz, y, z), (`xy, x, y)]
-  for predicate in [false, true] do
+  for (predicate, reverse) in [(false, false), (false, true), (true, false)] do
     let decls ← links.mapM fun (name, a, b) => do
       let prop ← if predicate then pure (mkApp2 (mkConst ``edge) a b)
+        else if reverse then mkEq b (mkApp (mkConst ``next) a)
         else mkEq (mkApp (mkConst ``next) a) b
       return (name, prop)
     withLocalDeclsDND decls fun facts => do
@@ -360,6 +382,11 @@ example (a b : T) : edge a b = (next a = b) := rfl
       let component := #[xy, yz, zz, wz]
       let v ← checkSelection x facts (if predicate then component else #[xy, yz, zz])
       let _ ← checkSelection z facts (if predicate then component else #[zz])
+      unless predicate do
+        let fixed ← checkSelection z facts #[zz] #[mkApp (mkConst ``next) z]
+        let id := fixed.inspection.root
+        unless rows fixed "next" == #[#[id, id]] do
+          throwError "observing a fixed point should produce one loop"
       let name := if predicate then "edge" else "next"
       let pairs := (rows v name).map fun row => row.map fun id =>
         ((v.data.atoms.find? (·.id == id)).map (·.label)).getD id
