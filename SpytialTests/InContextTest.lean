@@ -40,10 +40,10 @@ private meta def viewOf (label : String) (root : Expr) (config : InspectionConfi
       let view ← viewOf "consumer.connected" x
       assertCanon "consumer.connected" view.data
         "α|x\nα|y\nα|z\nR[α,α]:0,1\nS[α,α]:1,2"
-    -- Negation connects the participants without supplying a positive tuple.
+    -- The negative fact concerns x but gives no reason to include S y z.
     withLocalDeclD `h₁ (mkNot (mkApp2 R x y)) fun _ => do
       let view ← viewOf "negative" x
-      assertCanon "negative" view.data "α|x\nα|y\nα|z\nS[α,α]:1,2"
+      assertCanon "negative" view.data "α|x"
     let choice := mkOr (mkApp2 R x x) (mkApp2 R y y)
     withLocalDeclD `choice choice fun _ => do
       assertCanon "separate alternatives" (← viewOf "choice" x).data "α|x"

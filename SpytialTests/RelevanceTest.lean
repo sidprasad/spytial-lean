@@ -175,6 +175,47 @@ private def peel : T → T
       let _ ← checkSelection result #[before, after, shape, h] #[after]
       pure ()
 
+-- A negative fact can concern either argument without making the other
+-- accessible. Keep its evidence even though it contributes no positive tuple.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+  withLocalDeclD `px (mkApp P x) fun px => do
+  withLocalDeclD `py (mkApp P y) fun py => do
+    let call := mkApp f x
+    for p in [mkNot (mkApp2 R x y), mkNot (← mkEq call y), ← mkAppM ``Ne #[call, y],
+              ← mkAppM ``Ne #[x, y]] do
+      withLocalDeclD `h p fun h => do
+        for (root, localFact) in [(x, px), (y, py)] do
+          let v ← checkSelection root #[px, h, py] #[h, localFact]
+          unless v.data.atoms.size == 1 && rows v "P" == #[#[v.inspection.root]] do
+            throwError "a negative fact introduced a disconnected value"
+
+-- A constructed argument has to be accessible even in a negative fact.
+-- In a comparison of two constructors neither side supplies the other.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+    let left := wrap a
+    let right := wrap b
+    for p in [mkNot (mkApp2 R x left), mkNot (← mkEq x left), ← mkAppM ``Ne #[left, x]] do
+      withLocalDeclD `h p fun h => do
+        let _ ← checkSelection x #[h] #[]
+        let _ ← checkSelection a #[h] #[]
+        let v ← checkSelection left #[h] #[h]
+        unless v.data.atoms.size == 2 do throwError "the other argument became accessible"
+    for p in [← mkEq left right, mkNot (← mkEq right left), ← mkAppM ``Ne #[left, right]] do
+      withLocalDeclD `h p fun h => do
+        let _ ← checkSelection a #[h] #[]
+        let _ ← checkSelection left #[h] #[]
+        let _ ← checkSelection (← mkAppM ``Prod.mk #[left, right]) #[h] #[h]
+        pure ()
+
 -- A constructor passed as a function does not yet supply a constructed value.
 #eval show Lean.Elab.TermElabM Unit from do
   withLocalDeclD `x t fun x => do

@@ -34,9 +34,12 @@ A *subject* is a term from which the inspection can follow a fact. The
 | `f(x) = y` | The call or its input | The call, input and result |
 | `R(x,y)` | Either argument | Both arguments |
 
-Writing an equation the other way around leaves its direction unchanged. A
-negative predicate connects the same arguments without asserting a positive
-tuple. A disjunction or implication cannot connect its separate claims.
+Writing an equation the other way around leaves its direction unchanged.
+A negative fact can be relevant without making any further terms accessible.
+For instance, inspecting `x` can retain `¬R(x,y)` without bringing in unrelated
+facts about `y`. This applies to disequalities as well. A comparison of two
+constructed values requires both of them. A disjunction or implication cannot
+connect its separate claims.
 
 Why require constructed inputs? Knowing a field does not give access to every
 object with that field. A function or predicate applied to `C(a)` requires the

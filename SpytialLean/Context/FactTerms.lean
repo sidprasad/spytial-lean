@@ -19,6 +19,7 @@ public meta section
 
 def negated? : Expr → Option Expr
   | .app (.const ``Not _) p | .forallE _ p (.const ``False _) _ => some p
+  | .app (.app (.app (.const ``Ne us) ty) x) y => some (mkApp3 (mkConst ``Eq us) ty x y)
   | _ => none
 
 /-- A constructed object is a whole in its own right. Scalars and enumeration
@@ -104,7 +105,8 @@ def classifyFactWithWitnesses (cfg : WalkConfig) (root : Expr) (witnesses : Walk
     if ← isConstructorApp value then return { terms := ← valueTerms cfg root value witnesses }
     occurrences cfg root #[value]
   let p ← normalizeReferenceTerm (← displayedProposition proof.val)
-  let body := (negated? p).getD p
+  let negation := negated? p
+  let body := negation.getD p
   let args ← dataArgsOf body
   if let some (id, value) ← refinementOf? p then
     let fields ← suppliedValue value
@@ -126,15 +128,19 @@ def classifyFactWithWitnesses (cfg : WalkConfig) (root : Expr) (witnesses : Walk
   if args.isEmpty then
     let mentions ← occurrences cfg root #[p]
     return { proof, subjects := mentions.terms.toArray, participants := {} }
-  let data ← occurrences cfg root args (asInput := body.eq?.isNone)
+  -- Neither a negation nor a comparison of two constructors supplies a value.
+  -- Any constructed arguments must already be accessible.
+  let comparesConstructors := p.eq?.isSome && (← args.allM isConstructorApp)
+  let inputsOnly := negation.isSome || comparesConstructors
+  let data ← occurrences cfg root args (asInput := inputsOnly || body.eq?.isNone)
   return {
     proof, subjects := data.terms.toArray, required := data.required.toArray,
-    participants := data.terms }
+    participants := if inputsOnly then {} else data.terms }
 
 /-- A structural equation can be entered from either whole, never just a field.
 A function equation can be entered through the call or its inputs. A predicate
-can be entered through any data argument. Negation preserves these connections.
-Unresolved alternatives do not grant access to their individual claims. -/
+can be entered through any data argument. A negative fact may be relevant
+without making any further term accessible. -/
 def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p // p ∈ K}) :
     MetaM (FactTerms K) :=
   classifyFactWithWitnesses cfg root {} proof
