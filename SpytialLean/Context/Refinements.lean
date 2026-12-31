@@ -61,17 +61,6 @@ private def primitiveLabelTypes : List Name :=
 def isPrimitiveLabelType (ty : Expr) : MetaM Bool := do
   return (← typeHead? ty).any primitiveLabelTypes.contains
 
-/-- Substitute known local values without reducing the surrounding program,
-    retaining a Lean expression for selectors and contextual relevance. -/
-partial def substituteKnown (refinements : Std.HashMap FVarId Expr)
-    (fuel : Nat) (expression : Expr) : Expr :=
-  let replaced := expression.replace fun subexpression =>
-    match subexpression with
-    | .fvar id => refinements[id]?
-    | _ => none
-  if replaced.equal expression || fuel == 0 then replaced
-  else substituteKnown refinements (fuel - 1) replaced
-
 private abbrev Aliases := Std.HashMap FVarId (Array FVarId)
 
 /-- Group names connected by explicit variable equalities. Sharing a result or a

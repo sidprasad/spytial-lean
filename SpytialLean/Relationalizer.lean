@@ -1033,6 +1033,28 @@ public meta def observedGraphSide? (cfg : WalkConfig) (expression : Expr) :
   unless ← dependsOnObservation cfg expression do return none
   return some side
 
+/-- Substitute known local values without reducing the surrounding program,
+    retaining a Lean expression for selectors and contextual relevance. -/
+public meta partial def substituteKnown (refinements : Std.HashMap FVarId Expr)
+    (fuel : Nat) (expression : Expr) : Expr :=
+  let replaced := expression.replace fun subexpression =>
+    match subexpression with
+    | .fvar id => refinements[id]?
+    | _ => none
+  if replaced.equal expression || fuel == 0 then replaced
+  else substituteKnown refinements (fuel - 1) replaced
+
+/-- Retain the names of fields and the arguments of an unevaluated call.
+Use local equalities when they enable a further computation. -/
+private meta def whnfForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
+  let value ← whnf e
+  if cfg.refinements.isEmpty || !value.hasFVar || value.isFVar || (← isConstructorApp value) then
+    return value
+  let refined := substituteKnown cfg.refinements 8 value
+  if refined.equal value || (← observedGraphSide? cfg refined).isSome then return value
+  let result ← whnf refined
+  return if result.equal refined then value else result
+
 /-- Replace an observation's explicit argument, preserving elaborated implicit arguments. -/
 private meta def observationAt (observation : Expr) (index : Nat) (value : Expr) : Expr :=
   mkAppN observation.getAppFn (observation.getAppArgs.set! index value)
@@ -1915,7 +1937,7 @@ public meta partial def walkExpr (cfg : WalkConfig := {}) (eOrig : Expr)
   if let some id ← walkSymbolicArithmetic? cfg eOrig sourceFunctionGraph
       (fun c => walkExpr cfg c { mode, ancestors := ctx.ancestors }) then return id
   let sourceFunctionGraph := sourceFunctionGraph || (← keepsSymbolicCall cfg eOrig)
-  let e ← if sourceFunctionGraph then pure eOrig else Meta.whnf eOrig
+  let e ← if sourceFunctionGraph then pure eOrig else whnfForWalk cfg eOrig
   if let some (_, ancestorId) := ctx.ancestors.find? (fun (a, _) => a.equal e) then
     return ancestorId
   let ty ← Meta.inferType e
@@ -2128,7 +2150,7 @@ public meta partial def referenceRelationalize (e : Expr) (cfg : WalkConfig := {
     if let some id ← walkSymbolicArithmetic? cfg eOrig sourceFunctionGraph
         (fun c => refWalk cfg c { mode, ancestors := ctx.ancestors }) then return id
     let sourceFunctionGraph := sourceFunctionGraph || (← keepsSymbolicCall cfg eOrig)
-    let e ← if sourceFunctionGraph then pure eOrig else Meta.whnf eOrig
+    let e ← if sourceFunctionGraph then pure eOrig else whnfForWalk cfg eOrig
     if let some (_, ancestorId) := ctx.ancestors.find? (fun (a, _) => a.equal e) then
       return ancestorId
     let ty ← Meta.inferType e

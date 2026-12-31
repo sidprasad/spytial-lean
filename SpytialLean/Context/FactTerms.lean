@@ -48,6 +48,20 @@ def insertDataTerm (cfg : WalkConfig) (root : Expr) (terms : Std.HashSet ExprStr
       terms := (terms.insert ⟨term⟩).insert ⟨value⟩
   return terms
 
+/-- The data accessible by inspecting a value, whether the programmer supplied
+it or a fact did. Retain local names for fields. A computation gives access to
+its result, even when some of its arguments disappear. -/
+def valueTerms (cfg : WalkConfig) (root value : Expr) (witnesses : WalkState) :
+    MetaM (Std.HashSet ExprStructEq) := do
+  let (_, state) ← (walkExpr { cfg with recordTerms := true } value).run witnesses
+  let mut terms ← insertDataTerm cfg root {} value
+  for (id, _) in state.fvarAtoms do terms := terms.insert ⟨mkFVar id⟩
+  for (term, _) in state.observationTerms do
+    terms ← insertDataTerm cfg root terms (← normalizeReferenceTerm term)
+  for (_, term) in state.provenance do
+    terms ← insertDataTerm cfg root terms (← normalizeReferenceTerm term)
+  return terms
+
 private structure Occurrences where
   terms : Std.HashSet ExprStructEq := {}
   required : Std.HashSet ExprStructEq := {}
@@ -82,26 +96,29 @@ private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array E
     | _ => for arg in e.getAppArgs do visit arg false
   return (← (args.forM (visit · asInput)).run {}).2
 
-/-- A structural equation can be entered from either whole, never just a field.
-A function equation can be entered through the call or its inputs. A predicate
-can be entered through any data argument. Negation preserves these connections.
-Unresolved alternatives do not grant access to their individual claims. -/
-def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p // p ∈ K}) :
-    MetaM (FactTerms K) := do
+/-- Use the same preallocated witnesses for the root and for each constructor
+supplied by an equation. Reaching a constructed input is still a prerequisite. -/
+def classifyFactWithWitnesses (cfg : WalkConfig) (root : Expr) (witnesses : WalkState)
+    {K : Array Expr} (proof : {p // p ∈ K}) : MetaM (FactTerms K) := do
+  let suppliedValue (value : Expr) : MetaM Occurrences := do
+    if ← isConstructorApp value then return { terms := ← valueTerms cfg root value witnesses }
+    occurrences cfg root #[value]
   let p ← normalizeReferenceTerm (← displayedProposition proof.val)
   let body := (negated? p).getD p
   let args ← dataArgsOf body
   if let some (id, value) ← refinementOf? p then
-    let fields ← occurrences cfg root args
+    let fields ← suppliedValue value
     let subjects ← insertDataTerm cfg root {⟨mkFVar id⟩} value
-    return { proof, subjects := subjects.toArray, participants := fields.terms }
+    return {
+      proof, subjects := subjects.toArray,
+      participants := fields.terms.insert ⟨mkFVar id⟩ }
   if let some (_, lhs, rhs) := p.eq? then
     let left := (← graphSide? lhs).isSome
     let right := (← graphSide? rhs).isSome
     if left != right then
       let (call, result) := if left then (lhs, rhs) else (rhs, lhs)
       let inputs ← occurrences cfg root #[call]
-      let output ← occurrences cfg root #[result]
+      let output ← suppliedValue result
       return {
         proof, subjects := inputs.terms.toArray,
         required := (inputs.required ∪ output.required).toArray,
@@ -113,6 +130,14 @@ def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p /
   return {
     proof, subjects := data.terms.toArray, required := data.required.toArray,
     participants := data.terms }
+
+/-- A structural equation can be entered from either whole, never just a field.
+A function equation can be entered through the call or its inputs. A predicate
+can be entered through any data argument. Negation preserves these connections.
+Unresolved alternatives do not grant access to their individual claims. -/
+def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p // p ∈ K}) :
+    MetaM (FactTerms K) :=
+  classifyFactWithWitnesses cfg root {} proof
 
 end
 end SpytialLean

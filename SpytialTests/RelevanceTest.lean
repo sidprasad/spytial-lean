@@ -59,6 +59,34 @@ private meta def checkSelection (x : Expr) (facts keep : Array Expr) : MetaM Con
         let _ ← checkSelection (wrap a) #[h, q] #[q]
         pure ()
 
+-- A field reached through a result should expose exactly the same values as
+-- that field at the root. Reduction introduces a constructor and drops an input.
+private def computedField (a _ : T) : T := .wrap a
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `field (mkApp P (wrap a)) fun field => do
+  withLocalDeclD `discarded (mkApp P b) fun discarded => do
+    let computed := mkApp2 (mkConst ``computedField) a b
+    for result in [wrap (wrap a), wrap computed] do
+      let _ ← checkSelection result #[field, discarded] #[field]
+      withLocalDeclD `shape (← mkEq x result) fun shape => do
+        let _ ← checkSelection x #[shape, field, discarded] #[shape, field]
+        pure ()
+      let call := mkApp f x
+      for eq in [← mkEq call result, ← mkEq result call] do
+        withLocalDeclD `h eq fun h => do
+          for facts in orders h field discarded do
+            let v ← checkSelection x facts #[h, field]
+            let #[#[_, outer]] := rows v "f" | throwError "expected one function result"
+            let #[#[inner]] := rows v "P" | throwError "expected one predicate on the field"
+            unless (rows v "field").contains #[outer, inner] do
+              throwError "the predicate and the computed field must refer to the same atom"
+
 -- A single object can have several descriptions. The connection to the
 -- inspected object can go through an alias. Use the same atom for both ends.
 #eval show Lean.Elab.TermElabM Unit from do
@@ -130,6 +158,23 @@ private def peel : T → T
         unless rows v "P" == #[#[v.inspection.root]] && v.data.atoms.size == 2 do
           throwError "the original input was drawn alongside the result"
 
+-- A local equality can enable a field computation without making its input
+-- part of the result. The same rule applies at the root and through a fact.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `shape (← mkEq a (wrap (wrap b))) fun shape => do
+  withLocalDeclD `before (mkApp P a) fun before => do
+  withLocalDeclD `after (mkApp P (wrap b)) fun after => do
+    let result := wrap (mkApp (mkConst ``peel) a)
+    withLocalDeclD `h (← mkEq (mkApp f x) result) fun h => do
+      let _ ← checkSelection x #[before, after, shape, h] #[after, h]
+      let _ ← checkSelection result #[before, after, shape, h] #[after]
+      pure ()
+
 -- A constructor passed as a function does not yet supply a constructed value.
 #eval show Lean.Elab.TermElabM Unit from do
   withLocalDeclD `x t fun x => do
@@ -173,5 +218,9 @@ private structure Box where
     let v ← checkSelection pair #[py, px, hy, hx] #[px, hx]
     unless rows v "P" == (rows v "fst").map (·.extract 1 2) && (rows v "P").size == 1 do
       throwError "the predicate should name the first field"
+    -- Substitution alone cannot evaluate this call. Its argument is still accessible.
+    withLocalDeclD `g (← mkArrow nat t) fun g => do
+      let _ ← checkSelection (wrap (mkApp g x)) #[py, px, hy, hx] #[px, hx]
+      pure ()
 
 end RelevanceTest

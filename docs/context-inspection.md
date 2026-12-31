@@ -46,6 +46,12 @@ later. A name whose known value is `C(a)` obeys the same condition. This applies
 to records and pairs as well as recursive data. Primitive values and enumeration
 labels have no fields to follow.
 
+Whether a constructor is inspected directly or supplied by a relevant equation,
+its fields are inspected in the same way. A computed field gives access to its
+value. An argument discarded by the computation gives no reason to include
+facts about that argument. If the call remains unevaluated, its data arguments
+are still accessible.
+
 Repeat the two rules until no new facts qualify. This gives the **least fixed
 point**. In particular, a fact cannot supply its own missing inputs. The earlier
 proof search has a budget. [Relevance](../SpytialLean/Relevance.lean) has no
