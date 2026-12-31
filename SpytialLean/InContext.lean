@@ -33,13 +33,14 @@ public meta def PropTupleShape.head (s : PropTupleShape) : Expr := s.application
 /-- The positive relation represented by a known proposition. Equations with a
     named application become function-graph tuples. Negative and disjunctive
     knowledge does not produce an unconditional tuple. -/
-public meta def propTupleShape? (proposition : Expr) (indexCalls : ExprStructMap Expr := {}) :
+public meta def propTupleShape? (proposition : Expr) (cfg : WalkConfig := {}) :
     MetaM (Option PropTupleShape) := do
   unless ← isProp proposition do return none
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
-    if indexCalls.contains ⟨domain⟩ || indexCalls.contains ⟨result⟩ then
+    if cfg.indexCalls.contains ⟨domain⟩ || cfg.indexCalls.contains ⟨result⟩ then
       return some { relation := eqRelName, application := proposition, arguments := #[domain, result] }
+    let (domain, result) := (← computedEquation? cfg domain result).getD (domain, result)
     if let some (name, args) ← equationCall? domain then
       return some { relation := name, application := domain, arguments := args.push result }
     if let some (name, args) ← equationCall? result then
@@ -202,7 +203,7 @@ private meta def walkFact (cfg : WalkConfig)
   let refinement ← refinementOf? proposition
   if let some (id, value) := refinement then
     if cfg.refinements[id]?.any (·.equal value) then return initialAnchors
-  let some shape ← propTupleShape? proposition cfg.indexCalls
+  let some shape ← propTupleShape? proposition cfg
     | return initialAnchors
   let relation := shape.relation
   let rawArguments := shape.arguments
@@ -264,6 +265,10 @@ private meta def walkFact (cfg : WalkConfig)
     modify fun state => state.addTuple relation types { atoms := atomIds, types } relationId
   if cfg.recordFactTargets then
     modify (·.rememberTuple proposition relationId atomIds)
+  -- Observing f can supply the shared result of f x = g y before the
+  -- ordinary walk reaches g y. Its graph point still belongs in the datum.
+  if !cfg.observations.isEmpty && !shape.application.equal proposition then
+    addEqualCall cfg rawArguments.back! atomIds.back! anchors
   return anchors
 
 public meta structure FactTargets where
@@ -389,7 +394,9 @@ private meta def relationalizeContextInspection (context : InspectionContext)
     let (initial, evidence) ← prepareCallEquations context
       { baseConfig with recordSelectorTerms := true } observations
     let mut config := initial
-    let checked := { context with proofs := context.proofs ++ evidence }
+    -- When several equations simplify the same call, try the one with the
+    -- most recently computed inputs first. The displayed facts stay in order.
+    let checked := { context with proofs := evidence.reverse ++ context.proofs }
     let refinements := config.refinements
     let root ← contextArgument config context.root
     unless observations.isEmpty do
@@ -800,8 +807,7 @@ private meta partial def functionGraphScopeEntries (context : InspectionContext)
     relations that these proof types and observation terms can emit. -/
 public meta def scopeForContext (context : InspectionContext) (base : SelScope)
     (observations : Array Expr := #[]) : MetaM SelScope := do
-  let cfg : WalkConfig := { functionGraphs := true, observations }
-  let indexCalls ← callsInTypes context
+  let cfg ← contextWalkConfig context { indexCalls := ← callsInTypes context } observations
   let mut heads := #[]
   let mut relations := #[]
   let (rootRelations, rootHeads) ← functionGraphScopeEntries context cfg context.root
@@ -813,7 +819,7 @@ public meta def scopeForContext (context : InspectionContext) (base : SelScope)
     relations := relations ++ observationRelations
     heads := heads ++ observationHeads
   for fact in context.proofs do
-    if let some shape ← propTupleShape? (← displayedProposition fact) indexCalls then
+    if let some shape ← propTupleShape? (← displayedProposition fact) cfg then
       relations := relations.push (shape.relation, shape.arguments.size)
       for argument in shape.arguments do
         heads := heads.push (← typeHead? (← inferType argument))

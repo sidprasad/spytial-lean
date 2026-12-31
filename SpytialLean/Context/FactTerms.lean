@@ -34,6 +34,14 @@ private def isStructuredConstructor (e : Expr) : MetaM Bool := do
 equations, and looking up an atom. A field can itself have several names. -/
 def constructedValue? (cfg : WalkConfig) (e : Expr) : MetaM (Option Expr) := do
   if ← isPrimitiveLabelType (← inferType e) then return none
+  -- Compute fields before substituting local equations. Otherwise a proof
+  -- used to compute a field can reconstruct the very input it came from
+  -- and make unrelated facts about that input accessible.
+  let original ← whnf e
+  let e ← if ← isConstructorApp original then do
+    let (key, _) ← callAtInputs { cfg with refinements := {}, equations := {} } original
+    pure key
+  else pure e
   let value ← whnf (substituteKnown cfg.refinements 8 e)
   unless ← isStructuredConstructor value do return none
   return some (← normalizeReferenceTerm value)
@@ -113,6 +121,10 @@ def classifyFactWithWitnesses (cfg : WalkConfig) (root : Expr) (witnesses : Walk
     if ← isConstructorApp value then return { terms := ← termsFromValue cfg root value witnesses }
     termsInExpression cfg root #[value]
   let p ← normalizeReferenceTerm (← displayedProposition proof.val)
+  let p ← do
+    let some (_, lhs, rhs) := p.eq? | pure p
+    let some (call, value) ← computedEquation? cfg lhs rhs | pure p
+    mkEq call value
   let negation := negated? p
   let body := negation.getD p
   let args ← dataArgsOf body

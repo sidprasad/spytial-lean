@@ -66,14 +66,32 @@ private structure CallEquation where
   value : Expr
   proof : Expr
 
+/-- In `g n w`, the type of `w` can depend on `n` even if its declaration
+    hides that dependency behind a definition. Ask for the dependencies of
+    each argument at the application itself. -/
+private def dependentArguments (terms : Array Expr) : MetaM (Array Expr) := do
+  let (_, indices) ← StateT.run (s := (#[] : Array Expr)) do
+    for term in terms do
+      term.forEach fun e => do
+        unless e.isApp && e.appFn!.isApp && !e.hasLooseBVars do return
+        let args := e.appFn!.getAppArgs
+        unless args.any (·.isApp) do return
+        let info ← getFunInfoNArgs e.getAppFn (args.size + 1)
+        let some last := info.paramInfo[args.size]? | return
+        for i in last.backDeps do
+          if args[i]!.isApp then modify (·.push args[i]!)
+  return indices
+
 /-- With `w : Fin (f x)`, replacing `f x` by `y` in `g (f x) w` would leave
     `w` at the wrong type. Keep the application and display its equality
     separately, just as for a local used as an index. -/
 def callsInTypes (ctx : InspectionContext) : MetaM (ExprStructMap Expr) := do
   let mut vars := collectFVars {} ctx.root
+  let mut terms := #[ctx.root]
   let mut calls := #[]
   for h in ctx.proofs do
     let p ← displayedProposition h
+    terms := terms.push p
     vars := collectFVars vars p
     if let some (_, lhs, rhs) := p.eq? then
       for e in [lhs, rhs] do
@@ -82,12 +100,15 @@ def callsInTypes (ctx : InspectionContext) : MetaM (ExprStructMap Expr) := do
   if calls.isEmpty then return indices
   let env ← getEnv
   let scope ← getLCtx
+  let mut positions ← dependentArguments terms
   for id in vars.fvarIds do
     let type ← zetaReduce (← id.getDecl).type
     if !(type.isApp || type.isForall) || (← isProp type) then continue
-    for call in calls do
-      let some index := type.find? fun e =>
-        e.isApp && !e.hasLooseBVars && e.getAppFn.equal call.getAppFn &&
+    positions := positions.push type
+  for call in calls.qsort Expr.lt do
+    for position in positions do
+      let some index := position.find? fun e =>
+        e.isApp && !e.hasLooseBVars &&
           (e.equal call || Kernel.isDefEqGuarded env scope e call) | continue
       -- An index and the call in its equation may have different spellings.
       -- Use a common representative without any propositional rewrites.
@@ -112,15 +133,20 @@ private def selectedCalls (proofs : Array Expr) : MetaM (Array CallEquation) := 
 /-- A simplifier can use `f y = z` after `f x = y`, even when the original
     equation read `f (first y x) = z`. Restate the equation at the inputs
     actually used. When changing an input requires a proof, supply it. -/
-private def atInputs? (eq : CallEquation) (key : Expr) (proofs : Array Expr) :
+private def atInputs? (eq : CallEquation) (key value : Expr) (proofs : Array Expr) :
     MetaM (Option Expr) := do
-  if eq.call.equal key then return some eq.proof
-  let q ← mkEq key eq.value
-  let proof ← if ← withNewMCtxDepth <| isDefEq eq.call key then pure eq.proof else do
+  if eq.call.equal key && eq.value.equal value then return some eq.proof
+  let q ← mkEq key value
+  let proof ← if ← withNewMCtxDepth <| isDefEq (← inferType eq.proof) q then pure eq.proof else do
     let ev ← preparePredicateEvidence { proofs }
     if let some p ← proveByRefinement? ev q then pure p
-    else if let some p ← proveByEqualities? ev key eq.value then pure p
-    else return none
+    else if let some p ← proveByEqualities? ev key value then pure p
+    -- A proof may enable a projection to compute. Relate the two calls,
+    -- then reuse the original equation for the result.
+    else
+      let some left ← provePredicate? ev (← mkEq eq.call key) | return none
+      let some right ← provePredicate? ev (← mkEq eq.value value) | return none
+      mkEqTrans (← mkEqTrans (← mkEqSymm left) eq.proof) right
   return some (← checkInspectionProof q (← mkExpectedTypeHint proof q))
 
 /-- A name for a computation that returns a local or a concrete scalar should
@@ -170,27 +196,37 @@ def prepareCallEquations (ctx : InspectionContext) (base : WalkConfig)
     let mut equations := cfg.equations
     let before := extra.size
     let mut identified := #[]
-    let evidence := ctx.proofs ++ structural ++ extra
+    let evidence := extra.reverse ++ ctx.proofs ++ structural
     for eq in calls do
       if cfg.indexCalls.contains ⟨eq.call⟩ then continue
-      let (key, steps) ← callAtInputs cfg eq.call
-      let q ← mkEq key eq.value
+      let (lhs, steps) ← callAtInputs cfg eq.call
+      -- In k x = f (first y u), the call with a computed argument is on
+      -- the right. The checker needs k x = f y to use a proof of f y = z.
+      let (rhs, more) ← if eq.value.isApp then callAtInputs cfg eq.value
+        else pure (eq.value, #[])
+      let (eq, key, value) ← do
+        let some (call, value) ← computedEquation? { cfg with equations := {} } lhs rhs
+          | pure (eq, lhs, rhs)
+        if call.equal lhs then pure (eq, call, value)
+        else pure (⟨eq.value, eq.call, ← mkEqSymm eq.proof⟩, call, value)
+      if cfg.indexCalls.contains ⟨eq.call⟩ then continue
+      let q ← mkEq key value
       if seen.contains ⟨q⟩ then continue
-      let some h ← atInputs? eq key (evidence ++ steps) | continue
+      let some h ← atInputs? eq key value (evidence ++ steps ++ more) | continue
       seen := seen.insert ⟨q⟩
-      unless eq.call.equal key do extra := (extra ++ steps).push h
-      unless eq.value.fvarId?.any cfg.refinements.contains do
-        if let some alias ← returnedValue? key eq.value h then
+      unless eq.call.equal key && eq.value.equal value do extra := (extra ++ steps ++ more).push h
+      unless value.fvarId?.any cfg.refinements.contains do
+        if let some alias ← returnedValue? key value h then
           extra := extra.push alias
       if let some (other, prev) := known[(⟨key⟩ : ExprStructEq)]? then
-        if !other.equal eq.value then
+        if !other.equal value then
           let alias ← mkEqTrans (← mkEqSymm prev) h
-          let checked ← checkInspectionProof (← mkEq other eq.value) alias
-          identified := identified ++ (← equalResults other eq.value checked)
+          let checked ← checkInspectionProof (← mkEq other value) alias
+          identified := identified ++ (← equalResults other value checked)
       else
-        known := known.insert ⟨key⟩ (eq.value, h)
+        known := known.insert ⟨key⟩ (value, h)
         if (← inputForWalk cfg key).equal key then
-          equations := equations.insert ⟨key⟩ eq.value
+          equations := equations.insert ⟨key⟩ value
     -- A result can itself be a call. For instance, g y = f x and g y = z
     -- also determine the result of f x. Only new equations are processed.
     unless identified.isEmpty do

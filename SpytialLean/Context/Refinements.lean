@@ -23,6 +23,20 @@ public meta section
 def displayedProposition (fact : Expr) : MetaM Expr :=
   do instantiateMVars (← inferType fact)
 
+/-- In an equation between calls, one side can compute to the result
+    of the other. The order used to prevent simp loops has no bearing on
+    which side computes. Keep the original application for its graph. -/
+def computedEquation? (cfg : WalkConfig) (lhs rhs : Expr) : MetaM (Option (Expr × Expr)) := do
+  unless (← equationCall? lhs).isSome && (← equationCall? rhs).isSome do return none
+  let result? (e : Expr) : MetaM (Option Expr) := do
+    let key ← if cfg.equations.isEmpty then pure e else Prod.fst <$> callAtInputs cfg e
+    let result ← inputForWalk cfg key
+    return if key.equal result then none else some result
+  match ← result? lhs, ← result? rhs with
+  | some value, none => return some (rhs, value)
+  | none, some value => return some (lhs, value)
+  | _, _ => return none
+
 /-- An equality that supplies visible structure for a local variable. An
     equation involving a named application remains a relation instead. -/
 def refinementOf? (proposition : Expr) : MetaM (Option (FVarId × Expr)) := do

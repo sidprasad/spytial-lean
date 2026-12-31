@@ -80,6 +80,11 @@ if that result is unknown. If the context also contains `g (first y x) = z`,
 both calls give `z`. The same holds in the opposite proof order, or if one
 of the calls occurs in a field of the inspected value.
 
+An equation can contain a call on each side. If `first x z` computes to `x`,
+either spelling of `f y = first x z` gives `f y = x`. If neither side of
+`f x = g y` computes, the two applications share one result. Observing `f`
+still leaves the graph point for `g` in the diagram.
+
 After relevance selection, the inspector compares calls at their computed
 inputs. An equation can supply an input to another call. Two equations for
 the same call can identify two names for its result. Lean checks the resulting
@@ -88,7 +93,8 @@ Writing `x = f x` gives one loop at `x`.
 
 An index needs special care. Given `w : Fin (f x)` and `f x = y`, replacing
 `f x` by `y` in `g (f x) w` could leave `w` at the wrong type. The diagram
-keeps `f x` as the index and shows the equality separately.
+keeps `f x` as the index and shows the equality separately. This holds even
+when a type abbreviation hides the dependency in the declaration of `w`.
 
 ### Local names
 
