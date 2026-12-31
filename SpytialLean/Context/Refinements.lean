@@ -117,7 +117,7 @@ def contextWalkConfig (context : InspectionContext) (baseConfig : WalkConfig)
   let mut terms := collectFVars {} context.root
   -- Reduction is the same before and after relevance selection. In particular,
   -- an equation used to compute a value need not be about the resulting value.
-  for fact in context.proofs ++ context.otherProofs do
+  for fact in context.proofs ++ context.unselectedProofs do
     let p ← displayedProposition fact
     terms := collectFVars terms p
     let some (id, value) ← refinementOf? p | continue

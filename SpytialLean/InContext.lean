@@ -233,6 +233,14 @@ private meta def walkFact (cfg : WalkConfig)
         if seen.equal argument then
           atomId? := some atomId
           break
+    -- An accessible whole may have been drawn with a different name for a
+    -- field. Compare the same terms that qualified it for relevance.
+    if atomId?.isNone then
+      if let some whole ← constructedValue? cfg argument then
+        for (seen, id) in (← get).selectorTerms do
+          if (← constructedValue? cfg seen).any (·.equal whole) then
+            atomId? := some id
+            break
     let atomId ← match atomId? with
       | some atomId => pure atomId
       | none => do
@@ -531,7 +539,7 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
   let selected := facts.map (·.proof.val)
   { i with
     proofs := selected
-    otherProofs := i.otherProofs ++ i.proofs.filter fun h => !selected.any (·.equal h)
+    unselectedProofs := i.unselectedProofs ++ i.proofs.filter fun h => !selected.any (·.equal h)
     witnesses := i.witnesses.filter fun w =>
       (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
 
@@ -662,26 +670,23 @@ def Interpretation.claims (ι : Interpretation) (env : Environment) (Γ : LocalC
     I.data.relations.flatMap fun r => r.tuples.map fun row =>
       ι.columns? I row >>= ι.relationship? env Γ r row
 
-/-- When an alias chain runs against the simplifier's orientation, compose the
-retained equations in the needed direction. The final check verifies the proof. -/
-private def proveByEqualities? (ev : PredicateEvidence) (start goal : Expr) :
+/-- Equalities can be used in either direction and inside constructor arguments.
+Use Lean's congruence closure with just the checked equations, without adding
+ambient hypotheses or searching for new facts to display. -/
+private def proveByEqualities? (ev : PredicateEvidence) (x y : Expr) :
     MetaM (Option Expr) := do
-  let mut queue := #[(start, ← mkEqRefl start)]
-  let mut seen : Std.HashSet ExprStructEq := {}
-  seen := seen.insert ⟨start⟩
-  for i in [:ev.facts.size + 1] do
-    let some (cur, h) := queue[i]? | break
-    for (fact, proof) in ev.facts do
-      let some (_, a, b) := fact.eq? | continue
-      unless a.equal cur || b.equal cur do continue
-      let other := if a.equal cur then b else a
-      if seen.contains ⟨other⟩ then continue
-      let step ← if a.equal cur then pure proof else mkEqSymm proof
-      let path ← mkEqTrans h step
-      if other.equal goal then return some path
-      seen := seen.insert ⟨other⟩
-      queue := queue.push (other, path)
-  return none
+  let goal ← mkFreshExprMVar (← mkEq x y)
+  let params ← Grind.mkOnlyParams { clean := false }
+  let check : Grind.GrindM (Option Expr) := do
+    let g ← Grind.mkGoalCore goal.mvarId!
+    let (result, _) ← Grind.GoalM.run g do
+      for (fact, proof) in ev.facts do
+        if fact.isAppOfArity ``Eq 3 then
+          Grind.add (← Grind.preprocessLight fact) proof
+          Grind.processNewFacts
+      Grind.proveEq? x y
+    return result
+  check.run params
 
 /-- A fact can mention a variable or a call where the datum shows its known value.
     Transport the proof across the equalities of the corresponding arguments. -/
@@ -726,7 +731,7 @@ private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
       | none => do
         -- A substitution can justify the result of a computation without
         -- making the input a subject for further inspection.
-        let equations ← v.context.otherProofs.filterM fun p => do
+        let equations ← v.context.unselectedProofs.filterM fun p => do
           return (← refinementOf? (← displayedProposition p)).isSome
         preparePredicateEvidence { v.evidence with proofs := v.evidence.proofs ++ equations }
     prepared := some evidence

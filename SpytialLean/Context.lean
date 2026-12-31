@@ -30,7 +30,7 @@ structure InspectionContext where
   proofs : Array Expr := #[]
   /-- After projection, equations outside the projection may still be needed to
       compute a represented value. These proofs never contribute rows or subjects. -/
-  otherProofs : Array Expr := #[]
+  unselectedProofs : Array Expr := #[]
   witnesses : Array Expr := #[]
   truncated : Bool := false
   contradiction? : Option Expr := none

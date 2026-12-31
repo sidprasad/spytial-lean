@@ -23,13 +23,19 @@ def negated? : Expr → Option Expr
 
 /-- A constructed object is a whole in its own right. Scalars and enumeration
 labels carry no structure for an inspection to follow. -/
-private def constructed? (e : Expr) : MetaM Bool := do
-  let .const name _ := e.getAppFn | return false
-  let some (.ctorInfo ctor) := (← getEnv).find? name | return false
-  if ← isPrimitiveLabelType (← inferType e) then return false
+private def isStructuredConstructor (e : Expr) : MetaM Bool := do
+  let some ctor ← isConstructorApp? e | return false
   if ctor.numFields > 0 then return true
   let some shape ← TypeShape.ofInductive ctor.induct | return false
   return shape.ctors.any fun c => !c.fields.isEmpty
+
+/-- Use the same description of a whole when testing inputs, classifying
+equations, and looking up an atom. A field can itself have several names. -/
+def constructedValue? (cfg : WalkConfig) (e : Expr) : MetaM (Option Expr) := do
+  if ← isPrimitiveLabelType (← inferType e) then return none
+  let value ← whnf (substituteKnown cfg.refinements 8 e)
+  unless ← isStructuredConstructor value do return none
+  return some (← normalizeReferenceTerm value)
 
 /-- Keep the name as well as the constructed value. An incidental closed scalar
 can never connect two facts, even if two different locals have that value. -/
@@ -37,10 +43,9 @@ def insertDataTerm (cfg : WalkConfig) (root : Expr) (terms : Std.HashSet ExprStr
     (term : Expr) : MetaM (Std.HashSet ExprStructEq) := do
   let mut terms := terms
   if term.hasFVar || term.hasMVar || term.equal root then terms := terms.insert ⟨term⟩
-  if ← constructed? term then
-    terms := terms.insert ⟨term⟩
-    let value ← normalizeReferenceTerm (substituteKnown cfg.refinements 8 term)
-    terms := terms.insert ⟨value⟩
+  if ← isConstructorApp term then
+    if let some value ← constructedValue? cfg term then
+      terms := (terms.insert ⟨term⟩).insert ⟨value⟩
   return terms
 
 private structure Occurrences where
@@ -48,11 +53,11 @@ private structure Occurrences where
   required : Std.HashSet ExprStructEq := {}
 
 /-- Follow the data in an expression. When a call takes a constructed value,
-require that whole. Stop there: computing the argument may have discarded parts
+require that whole and stop there. Computing the argument may have discarded parts
 of its source expression. For instance, the height of a rotated tree describes
 the result of the rotation, without granting access to the old parent. -/
 private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array Expr)
-    (inputs : Bool) : MetaM Occurrences := do
+    (asInput : Bool := false) : MetaM Occurrences := do
   let rec visit (e : Expr) (input : Bool) : StateT Occurrences MetaM Unit := do
     unless e.hasLooseBVars do
       let ty ← inferType e
@@ -62,10 +67,9 @@ private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array E
         if (← isProofArg e) || (← isClass? ty).isSome then return
         let terms ← insertDataTerm cfg root (← get).terms e
         modify fun s => { s with terms }
-        if input && !(← isPrimitiveLabelType ty) then
-          let value ← whnf (substituteKnown cfg.refinements 8 e)
-          if ← constructed? value then
-            let whole := ExprStructEq.mk (← normalizeReferenceTerm value)
+        if input then
+          if let some value ← constructedValue? cfg e then
+            let whole := ExprStructEq.mk value
             modify fun s => { terms := s.terms.insert whole, required := s.required.insert whole }
             return
       unless e.isAppOfArity ``Eq 3 do
@@ -76,7 +80,7 @@ private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array E
     | .forallE _ domain body _ => visit domain false; visit body false
     | .mdata _ body | .proj _ _ body => visit body input
     | _ => for arg in e.getAppArgs do visit arg false
-  return (← (args.forM (visit · inputs)).run {}).2
+  return (← (args.forM (visit · asInput)).run {}).2
 
 /-- A structural equation can be entered from either whole, never just a field.
 A function equation can be entered through the call or its inputs. A predicate
@@ -88,23 +92,24 @@ def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p /
   let body := (negated? p).getD p
   let args ← dataArgsOf body
   if let some (id, value) ← refinementOf? p then
-    let fields ← occurrences cfg root args false
-    return { proof, subjects := #[⟨mkFVar id⟩, ⟨value⟩], participants := fields.terms }
+    let fields ← occurrences cfg root args
+    let subjects ← insertDataTerm cfg root {⟨mkFVar id⟩} value
+    return { proof, subjects := subjects.toArray, participants := fields.terms }
   if let some (_, lhs, rhs) := p.eq? then
     let left := (← graphSide? lhs).isSome
     let right := (← graphSide? rhs).isSome
     if left != right then
       let (call, result) := if left then (lhs, rhs) else (rhs, lhs)
-      let inputs ← occurrences cfg root #[call] false
-      let output ← occurrences cfg root #[result] false
+      let inputs ← occurrences cfg root #[call]
+      let output ← occurrences cfg root #[result]
       return {
         proof, subjects := inputs.terms.toArray,
         required := (inputs.required ∪ output.required).toArray,
         participants := inputs.terms ∪ output.terms }
   if args.isEmpty then
-    let mentions ← occurrences cfg root #[p] false
+    let mentions ← occurrences cfg root #[p]
     return { proof, subjects := mentions.terms.toArray, participants := {} }
-  let data ← occurrences cfg root args body.eq?.isNone
+  let data ← occurrences cfg root args (asInput := body.eq?.isNone)
   return {
     proof, subjects := data.terms.toArray, required := data.required.toArray,
     participants := data.terms }

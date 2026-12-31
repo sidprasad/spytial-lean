@@ -75,6 +75,42 @@ private meta def checkSelection (x : Expr) (facts keep : Array Expr) : MetaM Con
           v.data.atoms.size == 2 && (rows v "=").isEmpty do
         throwError "the alias and its description must refer to the root"
 
+-- An alias in a field counts even when the two terms for the whole are
+-- written differently. The shape equation is relevant on its own.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `alias (← mkEq a b) fun alias => do
+  withLocalDeclD `shape (← mkEq x (wrap a)) fun shape => do
+    let _ ← checkSelection (wrap b) #[alias, shape] #[alias, shape]
+    let _ ← checkSelection b #[alias, shape] #[alias]
+    for (root, arg) in [(x, wrap b), (wrap b, x)] do
+      withLocalDeclD `p (mkApp P arg) fun p => do
+        let facts := #[p, shape, alias]
+        let v ← checkSelection root facts facts
+        unless rows v "P" == #[#[v.inspection.root]] && v.data.atoms.size == 2 do
+          throwError "the two descriptions should share the root"
+
+-- Composing x = wrap a with a = b must also justify the tuple at wrap b.
+-- Leave a = b in the local context but omit its proof in the control case.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+  withLocalDeclD `alias (← mkEq x y) fun alias => do
+  withLocalDeclD `shape (← mkEq x (wrap a)) fun shape => do
+  withLocalDeclD `field (← mkEq a b) fun field => do
+  withLocalDeclD `p (mkApp2 R x (wrap b)) fun p => do
+    let _ ← checkSelection (wrap a) #[alias, shape, p] #[alias, shape]
+    let facts := #[alias, shape, field, p]
+    let v ← checkSelection (wrap a) facts facts
+    unless rows v "R" == #[#[v.inspection.root, v.inspection.root]] do
+      throwError "the evidence must justify both endpoints at the root"
+
 -- A computation can use a fact without making that fact relevant. A proof
 -- about the input must not reintroduce it when inspecting the result.
 private def peel : T → T
@@ -93,6 +129,15 @@ private def peel : T → T
         let v ← checkSelection root #[before, after, shape] #[after]
         unless rows v "P" == #[#[v.inspection.root]] && v.data.atoms.size == 2 do
           throwError "the original input was drawn alongside the result"
+
+-- A constructor passed as a function does not yet supply a constructed value.
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow (← mkArrow t t) (mkSort .zero))) fun R => do
+  withLocalDeclD `p (mkApp2 R x (mkConst ``T.wrap)) fun p => do
+    let v ← checkSelection x #[p] #[p]
+    unless (rows v "R").size == 1 do
+      throwError "a constructor used as a function should require no whole"
 
 -- No fact can supply its own prerequisites. Every constructed input matters,
 -- including a nonrecursive structure.
