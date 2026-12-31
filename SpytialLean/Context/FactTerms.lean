@@ -19,6 +19,7 @@ public meta section
 
 def negated? : Expr → Option Expr
   | .app (.const ``Not _) p | .forallE _ p (.const ``False _) _ => some p
+  | .app (.app (.app (.const ``Ne us) ty) x) y => some (mkApp3 (mkConst ``Eq us) ty x y)
   | _ => none
 
 /-- A constructed object is a whole in its own right. Scalars and enumeration
@@ -48,17 +49,31 @@ def insertDataTerm (cfg : WalkConfig) (root : Expr) (terms : Std.HashSet ExprStr
       terms := (terms.insert ⟨term⟩).insert ⟨value⟩
   return terms
 
-private structure Occurrences where
+/-- The data accessible by inspecting a value, whether the programmer supplied
+it or a fact did. Retain local names for fields. A computation gives access to
+its result, even when some of its arguments disappear. -/
+def termsFromValue (cfg : WalkConfig) (root value : Expr) (witnesses : WalkState) :
+    MetaM (Std.HashSet ExprStructEq) := do
+  let (_, state) ← (walkExpr { cfg with recordTerms := true } value).run witnesses
+  let mut terms ← insertDataTerm cfg root {} value
+  for (id, _) in state.fvarAtoms do terms := terms.insert ⟨mkFVar id⟩
+  for (term, _) in state.observationTerms do
+    terms ← insertDataTerm cfg root terms (← normalizeReferenceTerm term)
+  for (_, term) in state.provenance do
+    terms ← insertDataTerm cfg root terms (← normalizeReferenceTerm term)
+  return terms
+
+private structure ExpressionTerms where
   terms : Std.HashSet ExprStructEq := {}
-  required : Std.HashSet ExprStructEq := {}
+  constructedInputs : Std.HashSet ExprStructEq := {}
 
 /-- Follow the data in an expression. When a call takes a constructed value,
 require that whole and stop there. Computing the argument may have discarded parts
 of its source expression. For instance, the height of a rotated tree describes
 the result of the rotation, without granting access to the old parent. -/
-private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array Expr)
-    (asInput : Bool := false) : MetaM Occurrences := do
-  let rec visit (e : Expr) (input : Bool) : StateT Occurrences MetaM Unit := do
+private partial def termsInExpression (cfg : WalkConfig) (root : Expr) (args : Array Expr)
+    (asInput : Bool := false) : MetaM ExpressionTerms := do
+  let rec visit (e : Expr) (input : Bool) : StateT ExpressionTerms MetaM Unit := do
     unless e.hasLooseBVars do
       let ty ← inferType e
       if ty.isSort then
@@ -70,7 +85,9 @@ private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array E
         if input then
           if let some value ← constructedValue? cfg e then
             let whole := ExprStructEq.mk value
-            modify fun s => { terms := s.terms.insert whole, required := s.required.insert whole }
+            modify fun s => {
+              terms := s.terms.insert whole
+              constructedInputs := s.constructedInputs.insert whole }
             return
       unless e.isAppOfArity ``Eq 3 do
         if let some (_, arguments) ← graphSide? e then
@@ -82,37 +99,54 @@ private partial def occurrences (cfg : WalkConfig) (root : Expr) (args : Array E
     | _ => for arg in e.getAppArgs do visit arg false
   return (← (args.forM (visit · asInput)).run {}).2
 
-/-- A structural equation can be entered from either whole, never just a field.
-A function equation can be entered through the call or its inputs. A predicate
-can be entered through any data argument. Negation preserves these connections.
-Unresolved alternatives do not grant access to their individual claims. -/
-def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p // p ∈ K}) :
-    MetaM (FactTerms K) := do
+/-- Use the same preallocated witnesses for the root and for each constructor
+supplied by an equation. Reaching a constructed input is still a prerequisite. -/
+def classifyFactWithWitnesses (cfg : WalkConfig) (root : Expr) (witnesses : WalkState)
+    {K : Array Expr} (proof : {p // p ∈ K}) : MetaM (FactTerms K) := do
+  let suppliedValue (value : Expr) : MetaM ExpressionTerms := do
+    if ← isConstructorApp value then return { terms := ← termsFromValue cfg root value witnesses }
+    termsInExpression cfg root #[value]
   let p ← normalizeReferenceTerm (← displayedProposition proof.val)
-  let body := (negated? p).getD p
+  let negation := negated? p
+  let body := negation.getD p
   let args ← dataArgsOf body
   if let some (id, value) ← refinementOf? p then
-    let fields ← occurrences cfg root args
-    let subjects ← insertDataTerm cfg root {⟨mkFVar id⟩} value
-    return { proof, subjects := subjects.toArray, participants := fields.terms }
+    let fields ← suppliedValue value
+    let descriptions ← insertDataTerm cfg root {⟨mkFVar id⟩} value
+    return {
+      proof, requiresAnyOf := descriptions.toArray,
+      makesAccessible := fields.terms.insert ⟨mkFVar id⟩ }
   if let some (_, lhs, rhs) := p.eq? then
     let left := (← graphSide? lhs).isSome
     let right := (← graphSide? rhs).isSome
     if left != right then
       let (call, result) := if left then (lhs, rhs) else (rhs, lhs)
-      let inputs ← occurrences cfg root #[call]
-      let output ← occurrences cfg root #[result]
+      let inputs ← termsInExpression cfg root #[call]
+      let output ← suppliedValue result
       return {
-        proof, subjects := inputs.terms.toArray,
-        required := (inputs.required ∪ output.required).toArray,
-        participants := inputs.terms ∪ output.terms }
+        proof, requiresAnyOf := inputs.terms.toArray,
+        requiresAllOf := (inputs.constructedInputs ∪ output.constructedInputs).toArray,
+        makesAccessible := inputs.terms ∪ output.terms }
   if args.isEmpty then
-    let mentions ← occurrences cfg root #[p]
-    return { proof, subjects := mentions.terms.toArray, participants := {} }
-  let data ← occurrences cfg root args (asInput := body.eq?.isNone)
+    let mentions ← termsInExpression cfg root #[p]
+    return { proof, requiresAnyOf := mentions.terms.toArray }
+  -- Neither a negation nor a comparison of two constructors supplies a value.
+  -- Any constructed arguments must already be accessible.
+  let comparesConstructors := p.eq?.isSome && (← args.allM isConstructorApp)
+  let inputsOnly := negation.isSome || comparesConstructors
+  let data ← termsInExpression cfg root args (asInput := inputsOnly || body.eq?.isNone)
   return {
-    proof, subjects := data.terms.toArray, required := data.required.toArray,
-    participants := data.terms }
+    proof, requiresAnyOf := data.terms.toArray,
+    requiresAllOf := data.constructedInputs.toArray,
+    makesAccessible := if inputsOnly then {} else data.terms }
+
+/-- A structural equation can be entered from either whole, never just a field.
+A function equation can be entered through the call or its inputs. A predicate
+can be entered through any data argument. A negative fact may be relevant
+without making any further term accessible. -/
+def classifyFact (cfg : WalkConfig) (root : Expr) {K : Array Expr} (proof : {p // p ∈ K}) :
+    MetaM (FactTerms K) :=
+  classifyFactWithWitnesses cfg root {} proof
 
 end
 end SpytialLean

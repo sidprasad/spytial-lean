@@ -64,8 +64,8 @@ private theorem returns_bind {a : MetaM α} {k : α → MetaM β} {b : β}
 /--
 Inspection tells us which facts hold. Why does a fact belong in the datum for this value?
 
-Start with `v` and its parts. Follow a fact about a term we have reached to the other
-terms it concerns. A negative fact can connect terms without asserting a positive tuple.
+Start with `v` and its known structure. An accessible term can make a fact relevant.
+A relevant fact may, in turn, make further terms accessible. A negative fact adds none.
 
 **Relevance of relationalization.** If the root-only relationalization of
 `(v, K)` returns `d`, then `d` was built from `v` and a subset of `K`. Every fact in

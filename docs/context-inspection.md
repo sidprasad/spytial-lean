@@ -21,22 +21,29 @@ terms before selecting the relevant subset. See [evidence and context preparatio
 Which of those facts belong in an inspection of `v`? Start with `v` and the
 values exposed by walking its known structure. Call these values *accessible*.
 
-- A fact is *relevant* if at least one of its **subjects** is accessible and
-  all its **constructed inputs** are accessible.
-- A relevant fact makes its **participants** accessible.
+Each fact has a rule with three sets of terms. A fact is *relevant* when
+at least one term in `requiresAnyOf` and every term in `requiresAllOf` are
+accessible. It then makes the terms in `makesAccessible` accessible.
 
-A *subject* is a term from which the inspection can follow a fact. The
-*participants* are the terms it can reach by doing so.
+| Fact | Requires any of | Requires all of | Makes accessible |
+| --- | --- | --- | --- |
+| `x = C(a)` | `x`, `C(a)` | — | `x`, `C(a)`, `a` |
+| `f(x) = y` | `f(x)`, `x` | — | `f(x)`, `x`, `y` |
+| `R(x,y)` | `x`, `y` | — | `x`, `y` |
+| `R(x,C(a))` | `x`, `C(a)` | `C(a)` | `x`, `C(a)` |
+| `¬R(x,y)` | `x`, `y` | — | — |
+| `C(a) = C(b)` | `C(a)`, `C(b)` | `C(a)`, `C(b)` | — |
 
-| Fact | Subjects | What becomes accessible |
-| --- | --- | --- |
-| `x = C(a)` | Either expression for the whole, `x` or `C(a)` | The whole and its fields |
-| `f(x) = y` | The call or its input | The call, input and result |
-| `R(x,y)` | Either argument | Both arguments |
+A dash denotes the empty set. These rules apply to the facts left by context
+preparation. If it simplifies `C(a) = C(b)` to `a = b`, the resulting fact is
+an alias. Either `a` or `b` then suffices to make the other accessible.
 
-Writing an equation the other way around leaves its direction unchanged. A
-negative predicate connects the same arguments without asserting a positive
-tuple. A disjunction or implication cannot connect its separate claims.
+Writing an equation the other way around leaves its direction unchanged.
+A negative fact can be relevant without making any further terms accessible.
+For instance, inspecting `x` can retain `¬R(x,y)` without bringing in unrelated
+facts about `y`. This applies to disequalities as well. A comparison of two
+constructed values requires both of them. A disjunction or implication cannot
+connect its separate claims.
 
 Why require constructed inputs? Knowing a field does not give access to every
 object with that field. A function or predicate applied to `C(a)` requires the
@@ -45,6 +52,12 @@ can supply that whole. So a fact that cannot yet be followed can become relevant
 later. A name whose known value is `C(a)` obeys the same condition. This applies
 to records and pairs as well as recursive data. Primitive values and enumeration
 labels have no fields to follow.
+
+Whether a constructor is inspected directly or supplied by a relevant equation,
+its fields are inspected in the same way. A computed field gives access to its
+value. An argument discarded by the computation gives no reason to include
+facts about that argument. If the call remains unevaluated, its data arguments
+are still accessible.
 
 Repeat the two rules until no new facts qualify. This gives the **least fixed
 point**. In particular, a fact cannot supply its own missing inputs. The earlier

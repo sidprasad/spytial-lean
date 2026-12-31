@@ -1,6 +1,7 @@
 module
 
 public meta import SpytialLeanInspectionSemantics.Inspection
+public meta import SpytialLeanInspectionSemantics.RelevanceTables
 
 /-!
 # Inspection, relationalization and reconstruction
@@ -16,6 +17,29 @@ every relationship in the final instance holds of these very values.
 selector returns exactly the inductively relevant facts (`mem_relevantFacts`).
 With the same roots, permuting the classified facts preserves membership
 (`relevantFacts_perm`). This says nothing about which proofs a bounded search finds.
+
+## What follows from the relevance rules?
+
+[RelevanceLaws.lean](SpytialLeanInspectionSemantics/RelevanceLaws.lean) compares selections
+from one pool of classified facts. Making more terms accessible preserves the facts already
+selected (`relevantFacts_mono`). If neither `x` nor `f(x)` is accessible, adding the equation
+`f(x) = y` changes nothing even when `y` is accessible (`relevantFacts_add_unseen_call`).
+More generally, new facts that each lack a required input leave the selection unchanged
+(`relevantFacts_locality`). A negative fact can itself be relevant without changing the
+selection of any old fact (`relevantFacts_of_no_outputs`).
+
+[RelevanceTables.lean](SpytialLeanInspectionSemantics/RelevanceTables.lean) considers a
+single starting variable `v` and a table of facts on variables. Each theorem assumes the
+classification of the individual rows and characterizes the result of the entire selection.
+
+| Facts in the table | Accessible variables `x` | Theorem about the selected rows |
+| --- | --- | --- |
+| One equation per input of `f` | Forward orbit of `v` | `FunctionFacts.mem_iff` |
+| Binary facts `R(x,y)` | Component of `v`, ignoring direction | `PredicateFacts.mem_iff` |
+| `R(x,y)` defined as `f(x) = y` | Orbits meeting that of `v` | `PredicateFacts.mem_graph_iff` |
+
+The [regression test](../SpytialTests/RelevanceTest.lean) checks the classification,
+selected proofs and resulting tuples for the same map presented both ways.
 
 ## Reconstruction of literal and inductive values
 

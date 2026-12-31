@@ -503,35 +503,18 @@ public meta structure ContextView where
 
 meta section
 
-/-- Use the same walk as the datum to find the terms selected by the programmer.
-A preallocated witness is a seed only if this walk actually visits it. -/
-private def initialTerms (context : InspectionContext) (cfg : WalkConfig) (root : Expr) :
-    MetaM (Std.HashSet ExprStructEq) := do
-  let (_, state) ← StateT.run (s := {}) do
-    let _ ← addWitnesses context false
-    -- Walk a constructor as written so field names survive scalar refinements.
-    -- For a computation, start at its result, not at discarded inputs.
-    let start ← if ← isConstructorApp root then pure root else contextArgument cfg root
-    let _ ← walkExpr { cfg with recordTerms := true } start
-    pure ()
-  let mut roots : Std.HashSet ExprStructEq := {}
-  roots := roots.insert ⟨root⟩
-  for (id, _) in state.fvarAtoms do roots := roots.insert ⟨mkFVar id⟩
-  for (term, _) in state.observationTerms do
-    roots ← insertDataTerm cfg root roots (← normalizeReferenceTerm term)
-  for (_, term) in state.provenance do
-    roots ← insertDataTerm cfg root roots (← normalizeReferenceTerm term)
-  return roots
-
 /-- Prepare the input to relevance. Every fact is classified, including facts
 whose required values may only become accessible through other facts. -/
 def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
     (observations : Array Expr) : MetaM (ContextTerms context.proofs) := withoutModifyingEnv do
   let cfg ← contextWalkConfig context baseConfig observations
   let root ← normalizeReferenceTerm context.root
-  let roots ← initialTerms context cfg root
-  let facts ← context.proofs.attach.mapM (classifyFact cfg root)
-  return { roots, facts }
+  -- A witness is accessible only if the walk actually encounters it.
+  let (_, witnesses) ← (addWitnesses context false).run {}
+  let start ← if ← isConstructorApp root then pure root else contextArgument cfg root
+  let initiallyAccessible := (← termsFromValue cfg root start witnesses).insert ⟨root⟩
+  let facts ← context.proofs.attach.mapM (classifyFactWithWitnesses cfg root witnesses)
+  return { roots := initiallyAccessible, facts }
 
 /-- Retain only the proofs used for the datum and their shared witnesses. -/
 @[expose] def InspectionContext.withFacts (i : InspectionContext)
@@ -541,7 +524,7 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
     proofs := selected
     unselectedProofs := i.unselectedProofs ++ i.proofs.filter fun h => !selected.any (·.equal h)
     witnesses := i.witnesses.filter fun w =>
-      (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
+      (i.root.find? (·.equal w)).isSome || facts.any (·.makesAccessible.contains ⟨w⟩) }
 
 /-- What the atoms and relation symbols stand for in Lean. An atom has one term
     throughout the instance. Reading a tuple is independent of the proof search. -/
