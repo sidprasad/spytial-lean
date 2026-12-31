@@ -32,4 +32,4 @@ With the Lean 4 extension, place the cursor on either inspection. The first draw
 the list `[7, 8]`. The second uses `h` to draw `xs` with head `7` and tail `tail`.
 Inside a function, wrap an expression as `spytial e` to inspect its value.
 
-[Layouts](docs/layout.md) · [Observations](docs/observations.md) · [Proof contexts](docs/context-inspection.md) · [Comparing inspections](docs/theorem-inspections.md) · [Development guide](DEVGUIDE.md)
+[Layouts](docs/layout.md) · [Observations](docs/observations.md) · [Proof contexts](docs/context-inspection.md) · [Comparing inspections](docs/theorem-inspections.md) · [Performance reports](docs/performance.md) · [Development guide](DEVGUIDE.md)

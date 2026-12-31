@@ -64,5 +64,6 @@ window.__spytialFinish = () => {
   };
 };
 
+window.__spytialBeforeMount?.();
 createRoot(document.getElementById('root')).render(
   React.createElement(SpytialWidget, window.__CASE__));

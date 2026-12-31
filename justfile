@@ -9,6 +9,12 @@ test:
     lake build SpytialTests
     lake env lean --run SpytialTests/EditorTest.lean
     pnpm -C widget test
+    node --test render/perf.test.mjs
+
+# report inspection times for Lean files or directories
+[positional-arguments]
+perf *args:
+    @node render/perf.mjs "$@"
 
 # elaborate every demo
 demos:
