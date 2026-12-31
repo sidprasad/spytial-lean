@@ -264,4 +264,54 @@ private structure Box where
       let _ ← checkSelection (wrap (mkApp g x)) #[py, px, hy, hx] #[px, hx]
       pure ()
 
+-- The same map as equations and as a binary predicate. From x the orbit is x, y, z.
+-- The incoming branch from w meets it at z. A separate fixed point stays out either way.
+private opaque next : T → T := id
+private def edge (a b : T) : Prop := next a = b
+
+example (a b : T) : edge a b = (next a = b) := rfl
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `y t fun y => do
+  withLocalDeclD `z t fun z => do
+  withLocalDeclD `w t fun w => do
+  withLocalDeclD `u t fun u => do
+  let links := #[(`uu, u, u), (`wz, w, z), (`zz, z, z), (`yz, y, z), (`xy, x, y)]
+  for predicate in [false, true] do
+    let decls ← links.mapM fun (name, a, b) => do
+      let prop ← if predicate then pure (mkApp2 (mkConst ``edge) a b)
+        else mkEq (mkApp (mkConst ``next) a) b
+      return (name, prop)
+    withLocalDeclsDND decls fun facts => do
+      let #[_, wz, zz, yz, xy] := facts | unreachable!
+      -- Check the classification assumed by FunctionFacts and PredicateFacts.
+      let ctx : InspectionContext := {
+        root := x, proofs := facts, scope := ← getLCtx, localInstances := ← getLocalInstances }
+      let table ← contextTerms ctx {} #[]
+      unless table.roots.size == 1 && table.roots.contains ⟨x⟩ do
+        throwError "expected just x as the initial term"
+      unless table.facts.size == links.size do throwError "missing classified facts"
+      for row in table.facts, (_, a, b) in links do
+        let call := mkApp (mkConst ``next) a
+        let keys := if predicate then #[a, b] else #[a, call]
+        let inputs := keys.map ExprStructEq.mk
+        unless row.requiresAllOf.isEmpty && inputs.all row.requiresAnyOf.contains &&
+            row.requiresAnyOf.all inputs.contains do
+          throwError "unexpected inputs for {← inferType row.proof.val}"
+        let outputs := inputs.push ⟨b⟩
+        unless outputs.all row.makesAccessible.contains &&
+            row.makesAccessible.toArray.all outputs.contains do
+          throwError "unexpected outputs for {← inferType row.proof.val}"
+      let component := #[xy, yz, zz, wz]
+      let v ← checkSelection x facts (if predicate then component else #[xy, yz, zz])
+      let _ ← checkSelection z facts (if predicate then component else #[zz])
+      let name := if predicate then "edge" else "next"
+      let pairs := (rows v name).map fun row => row.map fun id =>
+        ((v.data.atoms.find? (·.id == id)).map (·.label)).getD id
+      let orbit := #[#["x", "y"], #["y", "z"], #["z", "z"]]
+      let expected := if predicate then orbit.push #["w", "z"] else orbit
+      unless pairs.size == expected.size && expected.all pairs.contains do
+        throwError "Expected {expected} in {name}, got {pairs}"
+
 end RelevanceTest
