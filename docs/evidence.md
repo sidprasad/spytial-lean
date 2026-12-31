@@ -137,7 +137,12 @@ reification retain their existing proof obligations where applicable.
   computes minimal candidates as each conflict arrives.
 - `SpytialLean/Evidence.lean`: premise isolation, proof checking, and calls to Lean's
   contradiction and arithmetic tactics.
-- `SpytialLean/InContext.lean`: relevance, contextual refinement, and relation decoding.
+- [FactTerms.lean](../SpytialLean/Context/FactTerms.lean) classifies facts for
+  [relevance](../SpytialLean/Relevance.lean).
+- [Equations.lean](../SpytialLean/Context/Equations.lean) matches calls at their
+  computed inputs and checks equalities between their results.
+- [InContext.lean](../SpytialLean/InContext.lean) builds the datum and checks
+  the claims made by its root and tuples.
 - `SpytialLean/LeanSelector.lean` and `PredicateObservation.lean`: evidence lookup,
   simplification, and predicate observations over represented terms.
 

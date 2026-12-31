@@ -1,5 +1,6 @@
 module
 
+public meta import SpytialLean.Context.Equations
 public meta import SpytialLean.Context.FactTerms
 public meta import SpytialLean.ReifyCore
 public meta import SpytialLean.PredicateObservation
@@ -32,15 +33,17 @@ public meta def PropTupleShape.head (s : PropTupleShape) : Expr := s.application
 /-- The positive relation represented by a known proposition. Equations with a
     named application become function-graph tuples. Negative and disjunctive
     knowledge does not produce an unconditional tuple. -/
-public meta def propTupleShape? (proposition : Expr) : MetaM (Option PropTupleShape) := do
+public meta def propTupleShape? (proposition : Expr) (cfg : WalkConfig := {}) :
+    MetaM (Option PropTupleShape) := do
   unless ← isProp proposition do return none
   if proposition.isAppOfArity ``Or 2 then return none
   if let some (_, domain, result) := proposition.eq? then
-    -- A numeral in a retained equality is a value, including at a dependent index.
-    let side := fun (e : Expr) => if e.isAppOf ``OfNat.ofNat then pure none else graphSide? e
-    if let some (name, args) ← side domain then
+    if cfg.indexCalls.contains ⟨domain⟩ || cfg.indexCalls.contains ⟨result⟩ then
+      return some { relation := eqRelName, application := proposition, arguments := #[domain, result] }
+    let (domain, result) := (← computedEquation? cfg domain result).getD (domain, result)
+    if let some (name, args) ← equationCall? domain then
       return some { relation := name, application := domain, arguments := args.push result }
-    if let some (name, args) ← side result then
+    if let some (name, args) ← equationCall? result then
       return some { relation := name, application := result, arguments := args.push domain }
   if (negated? proposition).isSome then return none
   let some name ← propRelName? proposition.getAppFn | return none
@@ -60,7 +63,7 @@ private meta partial def reduceKnown (refinements : Std.HashMap FVarId Expr)
   if replaced.equal expression then return expression
   if fuel == 0 then return replaced
   let reduced ← if (← observedGraphSide? { observations } replaced).isSome then
-    pure replaced else whnf replaced
+    pure replaced else reduceCall replaced
   if reduced.isFVar || reduced.isMVar then return reduced
   reduceKnown refinements (fuel - 1) reduced observations
 
@@ -90,8 +93,11 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
   let mut labels : Std.HashMap String (String × Expr) := {}
   let mut generatedRenames : Std.HashMap String String := {}
   for declaration in ← getLCtx do
-    if declaration.isImplementationDetail || !refinements.contains declaration.fvarId then
-      continue
+    if declaration.isImplementationDetail then continue
+    -- The nearest name can be the representative itself. It has no
+    -- replacement in the table but should still win over an earlier alias.
+    unless refinements.contains declaration.fvarId ||
+        state.fvarAtoms[declaration.fvarId]?.any labels.contains do continue
     let userName := declaration.userName
     if userName.isAnonymous || userName.hasMacroScopes then continue
     if let some atomId ← atomForRefinedLocal? declaration.fvarId refinements state then
@@ -123,10 +129,9 @@ private meta def labelRefinedLocals (selected : Expr) (rootId : String)
           (fun text (token, name) => text.replace token name) atom.label
         { atom with label } }
 
-private meta def contextArgument (cfg : WalkConfig) (argument : Expr) :
-    MetaM Expr :=
-  if argument.isFVar || argument.isMVar then pure argument
-  else reduceKnown cfg.refinements 8 argument cfg.observations
+private meta def contextArgument (cfg : WalkConfig) (argument : Expr) : MetaM Expr := do
+  if argument.isFVar || argument.isMVar then return argument
+  reduceKnown cfg.refinements 8 argument cfg.observations
 
 /-- Recover the user-written binder from the existential proof consumed by a
     witness's `Classical.choose`, when that binder survived elaboration. -/
@@ -198,7 +203,7 @@ private meta def walkFact (cfg : WalkConfig)
   let refinement ← refinementOf? proposition
   if let some (id, value) := refinement then
     if cfg.refinements[id]?.any (·.equal value) then return initialAnchors
-  let some shape ← propTupleShape? proposition
+  let some shape ← propTupleShape? proposition cfg
     | return initialAnchors
   let relation := shape.relation
   let rawArguments := shape.arguments
@@ -260,6 +265,10 @@ private meta def walkFact (cfg : WalkConfig)
     modify fun state => state.addTuple relation types { atoms := atomIds, types } relationId
   if cfg.recordFactTargets then
     modify (·.rememberTuple proposition relationId atomIds)
+  -- Observing f can supply the shared result of f x = g y before the
+  -- ordinary walk reaches g y. Its graph point still belongs in the datum.
+  if !cfg.observations.isEmpty && !shape.application.equal proposition then
+    addEqualCall cfg rawArguments.back! atomIds.back! anchors
   return anchors
 
 public meta structure FactTargets where
@@ -365,26 +374,6 @@ private meta def prepareContextObservations (context : InspectionContext) (confi
       domain (contextProofs ++ answers)
   return prepared
 
-/-- A local equation such as `height t = k + 1` gives the value of an unobserved
-    numeric call. Every occurrence of the call is then drawn as that value, with
-    the equation as its proof, instead of being unfolded into its definition. -/
-private meta def addEquationResults (context : InspectionContext) (config : WalkConfig) :
-    MetaM WalkConfig := do
-  let mut results := config.observationResults
-  for fact in context.proofs do
-    let some (_, lhs, rhs) := (← displayedProposition fact).eq? | continue
-    let (call, value, proof) ←
-      if (← graphSide? lhs).isSome then pure (lhs, rhs, fact)
-      else if (← graphSide? rhs).isSome then pure (rhs, lhs, ← mkEqSymm fact)
-      else continue
-    unless call.hasFVar || call.hasMVar do continue
-    if results.contains ⟨call⟩ then continue
-    if config.observations.any (·.getAppFn.equal call.getAppFn) then continue
-    if (value.find? (·.equal call)).isSome then continue
-    unless ← isPrimitiveLabelType (← inferType call) do continue
-    results := results.insert ⟨call⟩ { expr := value, proof? := some proof }
-  return { config with observationResults := results }
-
 /-- Translate local evidence into Spytial's relational data. The proof types determine which
     relations and refinements can be displayed. Requested observations parameterize the
     expression walk and add their function graphs over every represented value
@@ -402,13 +391,14 @@ private meta def relationalizeContextInspection (context : InspectionContext)
     -- the record's type is not a replacement for checking evidence.
     for proof in context.proofs do
       discard <| checkInspectionProof (← inferType proof) proof
-    let mut config ← contextWalkConfig context
+    let (initial, evidence) ← prepareCallEquations context
       { baseConfig with recordSelectorTerms := true } observations
+    let mut config := initial
+    -- When several equations simplify the same call, try the one with the
+    -- most recently computed inputs first. The displayed facts stay in order.
+    let checked := { context with proofs := evidence.reverse ++ context.proofs }
     let refinements := config.refinements
-    let root ← if context.root.isFVar || context.root.isMVar then
-      pure context.root
-    else
-      reduceKnown refinements 8 context.root observations
+    let root ← contextArgument config context.root
     unless observations.isEmpty do
       let (_, discovery) ← StateT.run (s := {}) do
         let mut anchors ← addWitnesses context true
@@ -417,8 +407,8 @@ private meta def relationalizeContextInspection (context : InspectionContext)
         anchors ← anchorDescriptions context config anchors
         for fact in context.proofs do
           anchors ← walkFact config fact anchors
-      config ← prepareContextObservations context config (discovery.observationTerms.map (·.1))
-    config ← addEquationResults context config
+      config ← prepareContextObservations checked config (discovery.observationTerms.map (·.1))
+
     config := { config with recordFactTargets := !context.proofs.isEmpty }
     let (rootId, state) ← StateT.run (s := {}) do
       -- Witnesses first: a witness can occur inside the refined root, and the
@@ -463,7 +453,7 @@ private meta def relationalizeContextInspection (context : InspectionContext)
         meanings := state.meanings
         tables := state.tables
         usesCustom := !state.customSeen.isEmpty
-        proofs := context.proofs ++ state.tableProofs ++
+        proofs := checked.proofs ++ state.tableProofs ++
           config.observationResults.toArray.filterMap (·.2.proof?) })
 
 /-- Translate context knowledge, preserving the original data/provenance API. -/
@@ -653,24 +643,6 @@ def Interpretation.claims (ι : Interpretation) (env : Environment) (Γ : LocalC
     I.data.relations.flatMap fun r => r.tuples.map fun row =>
       ι.columns? I row >>= ι.relationship? env Γ r row
 
-/-- Equalities can be used in either direction and inside constructor arguments.
-Use Lean's congruence closure with just the checked equations, without adding
-ambient hypotheses or searching for new facts to display. -/
-private def proveByEqualities? (ev : PredicateEvidence) (x y : Expr) :
-    MetaM (Option Expr) := do
-  let goal ← mkFreshExprMVar (← mkEq x y)
-  let params ← Grind.mkOnlyParams { clean := false }
-  let check : Grind.GrindM (Option Expr) := do
-    let g ← Grind.mkGoalCore goal.mvarId!
-    let (result, _) ← Grind.GoalM.run g do
-      for (fact, proof) in ev.facts do
-        if fact.isAppOfArity ``Eq 3 then
-          Grind.add (← Grind.preprocessLight fact) proof
-          Grind.processNewFacts
-      Grind.proveEq? x y
-    return result
-  check.run params
-
 /-- A fact can mention a variable or a call where the datum shows its known value.
     Transport the proof across the equalities of the corresponding arguments. -/
 private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr) := do
@@ -686,15 +658,18 @@ private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr
       let mut eq ← mkEqRefl fact.getAppFn
       for x in fact.getAppArgs, y in q.getAppArgs do
         let arg ← if ← isDefEq x y then mkEqRefl x else do
-          if let some h ← provePredicate? ev (← mkEq x y) then pure h else do
-            let some h ← proveByEqualities? ev x y | failure
-            pure h
+          let goal ← mkEq x y
+          if let some h ← provePredicate? ev goal then pure h
+          else if let some h ← proveByEqualities? ev x y then pure h
+          else if let some h ← proveByRefinement? ev goal then pure h
+          else failure
         eq ← mkCongr eq arg
       mkEqMP eq proof) | continue
     return some p
   -- Finite predicate tables may compute by a Decidable instance.
-  unless q.hasFVar || q.hasMVar do return ← observing? (mkDecideProof q)
-  return none
+  unless q.hasFVar || q.hasMVar do
+    if let some p ← observing? (mkDecideProof q) then return some p
+  proveByRefinement? ev q
 
 private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
     MetaM (ExprStructMap Expr) := withoutModifyingState <| withNewMCtxDepth do
@@ -810,7 +785,7 @@ private meta partial def functionGraphScopeEntries (context : InspectionContext)
   -- arguments stay graph points, so their relations belong in scope.
   let keep := (← observedGraphSide? cfg value).isSome ||
     (← keepsSymbolicCall { cfg with shareSymbolicValues := true } value)
-  let value ← if keep then pure value else whnf value
+  let value ← if keep then pure value else reduceCall value
   if isWitnessTerm context value then
     return (#[], #[← typeHead? (← inferType value)])
   let mut relations := #[]
@@ -832,7 +807,7 @@ private meta partial def functionGraphScopeEntries (context : InspectionContext)
     relations that these proof types and observation terms can emit. -/
 public meta def scopeForContext (context : InspectionContext) (base : SelScope)
     (observations : Array Expr := #[]) : MetaM SelScope := do
-  let cfg : WalkConfig := { functionGraphs := true, observations }
+  let cfg ← contextWalkConfig context { indexCalls := ← callsInTypes context } observations
   let mut heads := #[]
   let mut relations := #[]
   let (rootRelations, rootHeads) ← functionGraphScopeEntries context cfg context.root
@@ -844,7 +819,7 @@ public meta def scopeForContext (context : InspectionContext) (base : SelScope)
     relations := relations ++ observationRelations
     heads := heads ++ observationHeads
   for fact in context.proofs do
-    if let some shape ← propTupleShape? (← displayedProposition fact) then
+    if let some shape ← propTupleShape? (← displayedProposition fact) cfg then
       relations := relations.push (shape.relation, shape.arguments.size)
       for argument in shape.arguments do
         heads := heads.push (← typeHead? (← inferType argument))
