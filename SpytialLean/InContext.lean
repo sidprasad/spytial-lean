@@ -512,9 +512,9 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
   -- A witness is accessible only if the walk actually encounters it.
   let (_, witnesses) ← (addWitnesses context false).run {}
   let start ← if ← isConstructorApp root then pure root else contextArgument cfg root
-  let roots := (← valueTerms cfg root start witnesses).insert ⟨root⟩
+  let initiallyAccessible := (← termsFromValue cfg root start witnesses).insert ⟨root⟩
   let facts ← context.proofs.attach.mapM (classifyFactWithWitnesses cfg root witnesses)
-  return { roots, facts }
+  return { roots := initiallyAccessible, facts }
 
 /-- Retain only the proofs used for the datum and their shared witnesses. -/
 @[expose] def InspectionContext.withFacts (i : InspectionContext)
@@ -524,7 +524,7 @@ def contextTerms (context : InspectionContext) (baseConfig : WalkConfig)
     proofs := selected
     unselectedProofs := i.unselectedProofs ++ i.proofs.filter fun h => !selected.any (·.equal h)
     witnesses := i.witnesses.filter fun w =>
-      (i.root.find? (·.equal w)).isSome || facts.any (·.participants.contains ⟨w⟩) }
+      (i.root.find? (·.equal w)).isSome || facts.any (·.makesAccessible.contains ⟨w⟩) }
 
 /-- What the atoms and relation symbols stand for in Lean. An atom has one term
     throughout the instance. Reading a tuple is independent of the proof search. -/

@@ -15,7 +15,7 @@ namespace Relevance
 
 private theorem mem_step {fs : List (FactTerms K)} :
     f ∈ step t fs ↔ f ∈ t.facts ∧
-      (∃ x ∈ f.subjects, accessible t fs x) ∧ (∀ y ∈ f.required, accessible t fs y) := by
+      (∃ x ∈ f.requiresAnyOf, accessible t fs x) ∧ (∀ y ∈ f.requiresAllOf, accessible t fs y) := by
   simp only [step, List.mem_filter, Array.mem_toList_iff, Bool.and_eq_true,
     Array.any_eq_true', Array.all_eq_true']
 
@@ -25,14 +25,16 @@ private theorem step_mono {xs ys : List (FactTerms K)} (h : xs.Sublist ys) :
     simp only [accessible, Bool.or_eq_true, List.any_eq_true] at *
     exact hx.imp_right fun ⟨f, hf, ex⟩ => ⟨f, h.subset hf, ex⟩
   have sub := (List.filter_sublist (l := t.facts.toList)
-    (p := fun f => f.subjects.any (accessible t xs) && f.required.all (accessible t xs))).filter
-      (fun f => f.subjects.any (accessible t ys) && f.required.all (accessible t ys))
+    (p := fun f => f.requiresAnyOf.any (accessible t xs) &&
+      f.requiresAllOf.all (accessible t xs))).filter
+      (fun f => f.requiresAnyOf.any (accessible t ys) &&
+        f.requiresAllOf.all (accessible t ys))
   rw [List.filter_eq_self.mpr] at sub
   · exact sub
   · intro f hf
-    obtain ⟨_, ⟨x, hx, ax⟩, whole⟩ := mem_step.mp hf
+    obtain ⟨_, ⟨x, hx, ax⟩, required⟩ := mem_step.mp hf
     simp only [Bool.and_eq_true, Array.any_eq_true', Array.all_eq_true']
-    exact ⟨⟨x, hx, keep x ax⟩, fun y hy => keep y (whole y hy)⟩
+    exact ⟨⟨x, hx, keep x ax⟩, fun y hy => keep y (required y hy)⟩
 
 private theorem step_sound {fs : List (FactTerms K)} (sound : ∀ g ∈ fs, Relevant t g)
     (h : f ∈ step t fs) : Relevant t f := by
@@ -41,8 +43,8 @@ private theorem step_sound {fs : List (FactTerms K)} (sound : ∀ g ∈ fs, Rele
     rcases hx with root | ⟨g, hg, part⟩
     · exact .root root
     · exact .via (sound g hg) part
-  obtain ⟨mem, ⟨x, hx, ax⟩, whole⟩ := mem_step.mp h
-  exact .fact mem hx (reached x ax) fun y hy => reached y (whole y hy)
+  obtain ⟨mem, ⟨x, hx, ax⟩, required⟩ := mem_step.mp h
+  exact .fact mem hx (reached x ax) fun y hy => reached y (required y hy)
 
 /-- Each round extends the previous one. Equal lengths therefore imply a fixed point. -/
 private theorem close_correct (fs : List (FactTerms K)) (grows : fs.Sublist (step t fs))
@@ -69,9 +71,9 @@ private theorem complete {u : ContextTerms K} (roots : t.roots = u.roots)
   · intro x g _ part mem
     simp only [accessible, Bool.or_eq_true, List.any_eq_true]
     exact .inr ⟨g, mem, part⟩
-  · intro g x mem hx _ _ ax whole
+  · intro g x mem hx _ _ ax required
     rw [← fixed]
-    exact mem_step.mpr ⟨facts g mem, ⟨x, hx, ax⟩, whole⟩
+    exact mem_step.mpr ⟨facts g mem, ⟨x, hx, ax⟩, required⟩
 
 end Relevance
 

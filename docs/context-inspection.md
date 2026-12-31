@@ -21,18 +21,22 @@ terms before selecting the relevant subset. See [evidence and context preparatio
 Which of those facts belong in an inspection of `v`? Start with `v` and the
 values exposed by walking its known structure. Call these values *accessible*.
 
-- A fact is *relevant* if at least one of its **subjects** is accessible and
-  all its **constructed inputs** are accessible.
-- A relevant fact makes its **participants** accessible.
+Each fact has a rule with three sets of terms. A fact is *relevant* when
+at least one term in `requiresAnyOf` and every term in `requiresAllOf` are
+accessible. It then makes the terms in `makesAccessible` accessible.
 
-A *subject* is a term from which the inspection can follow a fact. The
-*participants* are the terms it can reach by doing so.
+| Fact | Requires any of | Requires all of | Makes accessible |
+| --- | --- | --- | --- |
+| `x = C(a)` | `x`, `C(a)` | — | `x`, `C(a)`, `a` |
+| `f(x) = y` | `f(x)`, `x` | — | `f(x)`, `x`, `y` |
+| `R(x,y)` | `x`, `y` | — | `x`, `y` |
+| `R(x,C(a))` | `x`, `C(a)` | `C(a)` | `x`, `C(a)` |
+| `¬R(x,y)` | `x`, `y` | — | — |
+| `C(a) = C(b)` | `C(a)`, `C(b)` | `C(a)`, `C(b)` | — |
 
-| Fact | Subjects | What becomes accessible |
-| --- | --- | --- |
-| `x = C(a)` | Either expression for the whole, `x` or `C(a)` | The whole and its fields |
-| `f(x) = y` | The call or its input | The call, input and result |
-| `R(x,y)` | Either argument | Both arguments |
+A dash denotes the empty set. These rules apply to the facts left by context
+preparation. If it simplifies `C(a) = C(b)` to `a = b`, the resulting fact is
+an alias. Either `a` or `b` then suffices to make the other accessible.
 
 Writing an equation the other way around leaves its direction unchanged.
 A negative fact can be relevant without making any further terms accessible.
