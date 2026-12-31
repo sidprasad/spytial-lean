@@ -106,16 +106,21 @@ private meta def checkMap (table : Array Nat) (opts : Variant) : MetaM Unit := d
                 rows v "right" == #[#[v.inspection.root, b]] do
               throwError "fields disagree on the result of g, {note}"
 
--- The constant function comes first. It immediately exercises fixed points.
-set_option maxHeartbeats 50000000 in
+-- Independent tables run in parallel. Report failures in table order,
+-- beginning with the constant function and its fixed point.
+set_option maxHeartbeats 4000000 in
 #eval show Lean.Elab.TermElabM Unit from do
   let n := 3
-  for mask in [:n^n] do
+  let results ← MetaM.par' <| (List.range (n^n)).map fun mask => do
     let table := (Array.range n).map fun i => (mask / (n^i)) % n
     for flags in [:32] do
       checkMap table {
         reverseEquation := flags.testBit 0, reverseProofs := flags.testBit 1
         observe := flags.testBit 2, alias := flags.testBit 3, fields := flags.testBit 4 }
+    if let some err := (← Core.getMessageLog).toList.find? (·.severity == .error) then
+      throwError "f = {table}, {err.data}"
+  for result in results do
+    if let .error err := result then throw err
 
 -- A call can have an unknown result even when its inputs are completely
 -- determined. With no equations for f or g, vary the discarded argument

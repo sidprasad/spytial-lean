@@ -138,8 +138,8 @@ lake build SpytialTests
 Run the generated inspection cases alone with
 `lake build SpytialTests.RelevanceProperties`. They compare the selected
 proofs and the tuples in the checked datum with the orbit of a function or
-the connected component of a relation. The cases enumerate small inputs in
-a fixed order. A failure includes the input that produced it.
+the connected component of a relation. Independent function tables run in
+parallel. Failures are reported in a fixed order and include the input.
 
 `SpytialTests/SelectorTest.lean` is the behavioral contract for the selector DSL. It
 pins the SGQ lowering of every surface form: the Forge precedence battery,
