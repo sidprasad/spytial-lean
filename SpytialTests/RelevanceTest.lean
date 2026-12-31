@@ -644,4 +644,28 @@ private opaque indexed (n : Nat) (w : Fin n) : Nat := w.val
       unless rows v "P" == #[#[field]] && v.data.atoms.size == 3 do
         throwError "two descriptions of the same field should share its atom"
 
+-- An equality can identify two observation results without giving either a
+-- value. Their label must not depend on which argument the walk visits first.
+#eval show Lean.Elab.TermElabM Unit from do
+  let list := mkApp (mkConst ``List [.zero]) (mkConst ``Nat)
+  withLocalDeclD `a list fun a => do
+  withLocalDeclD `b list fun b => do
+  withLocalDeclD `c list fun c => do
+  let la ← mkAppM ``List.length #[a]
+  let lb ← mkAppM ``List.length #[b]
+  -- As in `observing [List.length]`, the template is polymorphic.
+  let length ← mkConstWithFreshMVarLevels ``List.length
+  let (args, _, _) ← forallMetaTelescopeReducing (← inferType length)
+  for (lhs, rhs) in [(la, lb), (lb, la)] do
+    withLocalDeclD `h (← mkEq lhs rhs) fun h => do
+      for (x, y) in [(a, b), (b, a)] do
+        let root ← mkAppM ``Prod.mk #[x, ← mkAppM ``Prod.mk #[y, c]]
+        let v ← checkSelection root #[h] #[h] #[mkAppN length args]
+        let #[#[_, u], #[_, w]] := (rows v "length").filter (fun row =>
+          ["a", "b"].contains (label v row[0]!)) | throwError "missing lengths"
+        unless u == w && v.inspection.generatedAtoms.contains u &&
+            v.inspection.placeholders == #[label v u] &&
+            v.data.atoms.any (·.label == "c.length") do
+          throwError "expected one shared unknown length for {root}, got {v.data.atoms.map (·.label)}"
+
 end RelevanceTest

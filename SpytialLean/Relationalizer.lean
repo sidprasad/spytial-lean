@@ -1543,7 +1543,13 @@ private meta def renderObservationApplication (expression : Expr)
 /-- After simplification, a match still waiting on its discriminant denotes one
     unknown result, just like an irreducible observation application. -/
 private meta def isUnknownObservation (cfg : WalkConfig) (e : Expr) : MetaM Bool := do
-  return (← isMatcherApp e) || (hasObservedHead cfg e && (← graphSide? e).isSome)
+  if ← isMatcherApp e then return true
+  if hasObservedHead cfg e then return (← graphSide? e).isSome
+  -- Two applications of a polymorphic observer can have a known equality
+  -- but an unknown result. Neither input should supply the shared label.
+  -- Compare the instantiated calls, since the template still has level holes.
+  return cfg.observationResults.contains ⟨e⟩ && cfg.equations.any fun call value =>
+    value.equal e && call.val.getAppFn.equal e.getAppFn && cfg.observationResults.contains call
 
 mutual
   /-- Render an observation residual in terms of its genuinely unknown
