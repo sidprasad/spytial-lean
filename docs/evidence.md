@@ -42,8 +42,9 @@ branch as an unconditional tuple.
    existential witnesses from the original and derived proofs. Simplification is
    enabled at the user-facing inspection entry points. Named applications keep
    the vocabulary of their proof types for display.
-5. Select the proofs relevant to the values actually represented by the root,
-   then decode supported propositions as relations and equalities as refinements.
+5. Use structural equalities to expose the inspected value. Compute the
+   [relevant facts](context-inspection.md#relevant-context) to a fixed point,
+   then interpret the selected proofs as relations and refinements.
 6. Evaluate requested observations. Particular residual expressions can generate
    focused `simp`/`omega` queries; predicate observations use retained evidence
    and bounded constructor search. Successful answers carry checked proofs.

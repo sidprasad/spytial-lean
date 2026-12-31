@@ -17,21 +17,49 @@ corresponding diagram data.
 Spytial prepares the context using Aesop normalization with Lean simplification,
 structural eliminators, and selected forward rules. It checks the resulting proof
 terms before selecting the relevant subset. See [evidence and context preparation](evidence.md).
-Spytial starts from the selected root and the symbolic values represented by
-its expression walk, including children exposed by known equalities. Local
-`let` names are expanded for matching; global observers such as `height` stay
-folded.
 
-A fact is retained when a data occurrence in it matches one of these anchors.
-Its symbolic data occurrences then become anchors for further facts. This
-repeats to a fixed point over the finite set of extracted facts. Selection
-preserves the original certified propositions and proofs; it does not perform
-additional proof search.
+Which of those facts belong in an inspection of `v`? Start with `v` and the
+values exposed by walking its known structure. Call these values *accessible*.
 
-Types, proof terms, typeclass instances, and shared function heads are not
-connections between facts. Nor are incidental closed scalars: mentioning `1`
-in a height comparison must not pull in every other fact about `1`. A closed
-value explicitly selected as the root is still an anchor.
+- A fact is *relevant* if at least one of its **subjects** is accessible and
+  all its **constructed inputs** are accessible.
+- A relevant fact makes its **participants** accessible.
+
+A *subject* is a term from which the inspection can follow a fact. The
+*participants* are the terms it can reach by doing so.
+
+| Fact | Subjects | What becomes accessible |
+| --- | --- | --- |
+| `x = C(a)` | Either expression for the whole, `x` or `C(a)` | The whole and its fields |
+| `f(x) = y` | The call or its input | The call, input and result |
+| `R(x,y)` | Either argument | Both arguments |
+
+Writing an equation the other way around leaves its direction unchanged. A
+negative predicate connects the same arguments without asserting a positive
+tuple. A disjunction or implication cannot connect its separate claims.
+
+Why require constructed inputs? Knowing a field does not give access to every
+object with that field. A function or predicate applied to `C(a)` requires the
+whole `C(a)`, even if `a` is accessible. An equation giving `C(a)` as a *result*
+can supply that whole. So a fact that cannot yet be followed can become relevant
+later. A name whose known value is `C(a)` obeys the same condition. This applies
+to records and pairs as well as recursive data. Primitive values and enumeration
+labels have no fields to follow.
+
+Repeat the two rules until no new facts qualify. This gives the **least fixed
+point**. In particular, a fact cannot supply its own missing inputs. The earlier
+proof search has a budget. [Relevance](../SpytialLean/Relevance.lean) has no
+second cutoff. For fixed starting values and classified facts, reordering the
+facts leaves membership unchanged. The selected proofs retain their original
+order for display.
+
+An equation can help evaluate a term without belonging in the inspection of
+its result. Both the initial walk and the final diagram use the same structural
+equalities for computation. Only relevant facts supply rows from the context.
+
+Matching expands local definitions and keeps the names of observers such as
+`height`. Types, proofs, instances, function names and incidental closed scalars
+do not connect facts. A closed value selected as the root is still accessible.
 
 This makes both spellings of an inspection retain the same context:
 
@@ -68,8 +96,7 @@ obsolete parent are omitted from that view.
 
 The widget shows one relational datum: the selected expression together with
 the relationships retained by its root-only projection. Opaque relation
-endpoints may extend that datum, but a second constructor-built recursive value
-does not overwrite the selected structure's shape. Use `rootOnly := false`
+endpoints and function results may extend that datum. Use `rootOnly := false`
 programmatically when the full extracted context, including alternate
 structures, is required. The scrollable **Local context** below a single
 diagram shows each retained proposition at its source. Hover or focus a linked

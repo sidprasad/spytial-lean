@@ -12,6 +12,10 @@ every relationship in the final instance holds of these very values.
 
 `inspect_sound` justifies the facts collected before relationalization.
 `relationalize_relevant` explains why a retained fact belongs in this inspection.
+[Relevance.lean](SpytialLeanInspectionSemantics/Relevance.lean) proves that the
+selector returns exactly the inductively relevant facts (`mem_relevantFacts`).
+With the same roots, permuting the classified facts preserves membership
+(`relevantFacts_perm`). This says nothing about which proofs a bounded search finds.
 
 ## Reconstruction of literal and inductive values
 
