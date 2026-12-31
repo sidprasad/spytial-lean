@@ -671,6 +671,32 @@ private def proveByEqualities? (ev : PredicateEvidence) (x y : Expr) :
     return result
   check.run params
 
+/-- A local equation can enable computation inside a call. The resulting
+    equation need not follow by congruence alone. Substitute the checked
+    refinements in the claim and its evidence, then compare by reduction. -/
+private def proveByRefinement? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr) := do
+  let mut rules : SimpTheorems := {}
+  for ((p, h), i) in ev.facts.zipIdx do
+    let some (id, _) ← refinementOf? p | continue
+    let some (_, lhs, _) := p.eq? | continue
+    let h ← if lhs.equal (mkFVar id) then pure h else mkEqSymm h
+    rules ← rules.add (.other (.num `spytial.refinement i)) #[] h
+  let ctx ← Simp.mkContext (config := { maxSteps := ev.simpContext.config.maxSteps })
+    (simpTheorems := #[rules])
+  let (goal, _) ← simp q ctx
+  let restore := fun h => do mkEqMPR (← goal.getProof' q) h
+  if let some (_, x, y) := goal.expr.eq? then
+    if ← isDefEq x y then return some (← restore (← mkEqRefl x))
+  for (p, h) in ev.facts do
+    unless p.getAppFn.equal q.getAppFn && p.getAppNumArgs == q.getAppNumArgs do continue
+    let (fact, _) ← simp p ctx
+    if ← isDefEq fact.expr goal.expr then
+      return some (← restore (← mkEqMP (← fact.getProof' p) h))
+    if let some (_, x, y) := fact.expr.eq? then
+      if ← isDefEq (← mkEq y x) goal.expr then
+        return some (← restore (← mkEqSymm (← mkEqMP (← fact.getProof' p) h)))
+  return none
+
 /-- A fact can mention a variable or a call where the datum shows its known value.
     Transport the proof across the equalities of the corresponding arguments. -/
 private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr) := do
@@ -693,8 +719,9 @@ private def proveClaim? (ev : PredicateEvidence) (q : Expr) : MetaM (Option Expr
       mkEqMP eq proof) | continue
     return some p
   -- Finite predicate tables may compute by a Decidable instance.
-  unless q.hasFVar || q.hasMVar do return ← observing? (mkDecideProof q)
-  return none
+  unless q.hasFVar || q.hasMVar do
+    if let some p ← observing? (mkDecideProof q) then return some p
+  proveByRefinement? ev q
 
 private def proveClaims (v : ContextView) (claims : Array (Option Expr)) :
     MetaM (ExprStructMap Expr) := withoutModifyingState <| withNewMCtxDepth do

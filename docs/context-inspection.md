@@ -56,8 +56,10 @@ labels have no fields to follow.
 Whether a constructor is inspected directly or supplied by a relevant equation,
 its fields are inspected in the same way. A computed field gives access to its
 value. An argument discarded by the computation gives no reason to include
-facts about that argument. If the call remains unevaluated, its data arguments
-are still accessible.
+facts about that argument. The same applies to the inputs of a function or
+predicate. If `first a b` evaluates to `a`, a fact `R x (first a b)` can lead
+from `x` to `a` without bringing in facts about `b`. If a call remains
+unevaluated, its data arguments are still accessible.
 
 Repeat the two rules until no new facts qualify. This gives the **least fixed
 point**. In particular, a fact cannot supply its own missing inputs. The earlier

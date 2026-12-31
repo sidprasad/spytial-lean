@@ -175,6 +175,60 @@ private def peel : T → T
       let _ ← checkSelection result #[before, after, shape, h] #[after]
       pure ()
 
+-- Both predicate and function inputs can compute to an existing value. Only that
+-- value connects the fact to other facts, even when a local equation enabled the step.
+private def first (a _ : T) : T := a
+local instance : Add T := ⟨first⟩
+
+#eval show Lean.Elab.TermElabM Unit from do
+  withLocalDeclD `x t fun x => do
+  withLocalDeclD `a t fun a => do
+  withLocalDeclD `b t fun b => do
+  withLocalDeclD `f (← mkArrow t t) fun f => do
+  withLocalDeclD `P (← mkArrow t (mkSort .zero)) fun P => do
+  withLocalDeclD `R (← mkArrow t (← mkArrow t (mkSort .zero))) fun R => do
+  withLocalDeclD `pa (mkApp P a) fun pa => do
+  withLocalDeclD `pb (mkApp P b) fun pb => do
+  withLocalDeclD `shape (← mkEq b (wrap a)) fun shape => do
+    let dropped := mkApp2 (mkConst ``first) a b
+    let overloaded ← mkAppM ``HAdd.hAdd #[a, b]
+    let field := mkApp (mkConst ``peel) b
+    let nested := mkApp2 (mkConst ``first) field b
+    for (arg, extra) in [(dropped, #[]), (overloaded, #[]), (field, #[shape]), (nested, #[shape])] do
+      let _ ← checkSelection arg (#[pa, pb] ++ extra) #[pa]
+      withLocalDeclD `rel (mkApp2 R x arg) fun rel => do
+        let facts := #[pa, pb, rel] ++ extra
+        let v ← checkSelection x facts #[pa, rel]
+        let #[#[_, target]] := rows v "R" | throwError "missing predicate tuple"
+        unless rows v "P" == #[#[target]] && v.data.atoms.size == 2 do
+          throwError "expected a single predicate endpoint"
+        if arg.equal nested then
+          -- Leave the equation in scope, but withdraw it as evidence for the tuple.
+          let other := v.context.unselectedProofs.filter fun h => !h.equal shape
+          let missing := { v with context := { v.context with unselectedProofs := other } }
+          if (← observing? (missing.check (← getEnv) v.context.scope x)).isSome then
+            throwError "accepted the computed endpoint without the equation that justifies it"
+        if extra.isEmpty then discard <| checkSelection b facts #[pb]
+      let call := mkApp f arg
+      for equation in [← mkEq call x, ← mkEq x call] do
+        withLocalDeclD `eq equation fun eq => do
+          let facts := #[pa, pb, eq] ++ extra
+          let v ← checkSelection a facts #[pa, eq]
+          let #[#[source, _]] := rows v "f" | throwError "missing function tuple"
+          unless source == v.inspection.root && v.data.atoms.size == 2 do
+            throwError "expected the computed argument at the root"
+          if extra.isEmpty then discard <| checkSelection b facts #[pb]
+    -- Explicitly observing peel keeps the call. Its constructed input must
+    -- then be accessible in its own right. The field a alone is insufficient.
+    let arg := mkApp (mkConst ``peel) (wrap a)
+    withLocalDeclD `rel (mkApp2 R x arg) fun rel => do
+      let ctx : InspectionContext := {
+        root := a, proofs := #[rel], scope := ← getLCtx, localInstances := ← getLocalInstances }
+      let plain ← contextTerms ctx {} #[]
+      let observed ← contextTerms ctx {} #[mkConst ``peel]
+      unless (relevantFacts plain).size == 1 && (relevantFacts observed).isEmpty do
+        throwError "expected only the unobserved call to reduce to its field"
+
 -- A negative fact can concern either argument without making the other
 -- accessible. Keep its evidence even though it contributes no positive tuple.
 #eval show Lean.Elab.TermElabM Unit from do

@@ -1046,7 +1046,7 @@ public meta partial def substituteKnown (refinements : Std.HashMap FVarId Expr)
 
 /-- Retain the names of fields and the arguments of an unevaluated call.
 Use local equalities when they enable a further computation. -/
-private meta def whnfForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
+public meta def whnfForWalk (cfg : WalkConfig) (e : Expr) : MetaM Expr := do
   let value ← whnf e
   if cfg.refinements.isEmpty || !value.hasFVar || value.isFVar || (← isConstructorApp value) then
     return value
@@ -1535,7 +1535,10 @@ public meta def isArithmeticApplication (e : Expr) : Bool :=
     e.isAppOfArity ``HMod.hMod 6 || e.isAppOfArity ``Neg.neg 3 ||
     e.isAppOfArity ``Nat.cast 3 || e.isAppOfArity ``Nat.succ 1 || e.isAppOfArity ``Nat.add 2
 
-private meta def isNumber (e : Expr) : MetaM Bool := do
+/-- The notation alone does not identify a number. An overloaded operator can
+    compute a value of an arbitrary datatype. -/
+public meta def isNumericArithmetic (e : Expr) : MetaM Bool := do
+  unless isArithmeticApplication e do return false
   let type ← whnf (← inferType e)
   return type.isConstOf ``Nat || type.isConstOf ``Int
 
@@ -1575,7 +1578,7 @@ private meta partial def renderArithmetic (e : Expr)
       else if !(argument.hasFVar || argument.hasMVar) then
         if let some value ← intLiteral? argument then pure (toString value)
         else pure (← ppExpr argument).pretty
-      else if isArithmeticApplication argument && (← isNumber argument) then
+      else if ← isNumericArithmetic argument then
         pure (← renderArithmetic argument recurse).text
       else
         let id ← recurse argument
@@ -1593,9 +1596,8 @@ private meta def walkSymbolicArithmetic? (cfg : WalkConfig) (e : Expr) (observed
     (recurse : Expr → StateT WalkState MetaM String) :
     StateT WalkState MetaM (Option String) := do
   unless (cfg.shareSymbolicValues || observed) && (e.hasFVar || e.hasMVar) &&
-      isArithmeticApplication e do
+      (← isNumericArithmetic e) do
     return none
-  unless ← isNumber e do return none
   let id ← match ← drawnNumber? e with
     | some id => pure id
     | none => match ← equalNumber? cfg e with
@@ -1674,7 +1676,7 @@ private meta def walkComputed? (cfg : WalkConfig) (e : Expr)
   let nested := { cfg with observationResults := cfg.observationResults.erase ⟨e⟩ }
   -- Arithmetic is drawn as its value. Its operands appear in the value's label,
   -- not as `hAdd`-style tuples with an atom for each literal.
-  if isArithmeticApplication e && (← isNumber e) then
+  if ← isNumericArithmetic e then
     let resultId ← recurse nested result.expr
     modify fun state =>
       { state with applicationAtoms := state.applicationAtoms.insert ⟨e⟩ resultId }
